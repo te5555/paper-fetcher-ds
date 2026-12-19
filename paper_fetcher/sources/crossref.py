@@ -48,6 +48,7 @@ def _record(item):
         abstract=clean(item.get("abstract")),
         doi=item.get("DOI", ""),
         journal=first("container-title"),
+        publication_type=item.get("type") or "",
         citation_count=item.get("is-referenced-by-count", 0),
     )
 

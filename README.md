@@ -21,21 +21,14 @@ An MCP server and CLI tool for fetching academic paper full texts. Designed to w
 
 ## How It Works
 
-paper-fetcher uses a three-layer strategy to maximize access to full-text papers:
+For a DOI, paper-fetcher checks the local cache, queries Unpaywall if an email is configured, then tries the publisher through EZproxy. An arXiv ID or arXiv article link goes directly to arXiv and preserves the requested version. A publisher link without a DOI uses EZproxy.
 
-```
-Layer 1: Open Access (Unpaywall + arXiv)     ← free, no login required
-Layer 2: Institutional proxy (EZproxy)        ← requires university login
-Layer 3: Metadata only (Semantic Scholar)     ← always available
-```
-
-For each paper request, it tries Open Access sources first. If the paper is paywalled, it falls back to your institution's EZproxy. Metadata and search are always available via Semantic Scholar.
+If full text is unavailable, the result retains any metadata, abstract or preview already found. To look up additional metadata, call `get_paper_metadata` with your chosen provider.
 
 ## Features
 
 - **MCP Server** - Integrate directly with Claude Code for AI-powered research
-- **Three access layers** - Open Access, institutional EZproxy, and metadata fallback
-- **Multi-source search** - Search papers via Semantic Scholar API
+- **Multi-source search** - Search via Semantic Scholar or select Crossref in MCP
 - **Full-text extraction** - Extract text from HTML and PDF sources
 - **Publisher adapters** - Optimized extraction for Nature, ACS, Elsevier, Wiley, and more
 - **Smart caching** - Cache fetched papers locally to avoid redundant requests
@@ -100,9 +93,14 @@ paper-fetcher fetch "10.1038/s41566-024-01234-5"
 # By URL
 paper-fetcher fetch "https://www.nature.com/articles/s41566-024-01234-5"
 
+# Fetch a specific arXiv version without a login or Unpaywall email
+paper-fetcher fetch "arxiv:2301.08745v1" --format json > paper.json
+
 # Output as markdown
 paper-fetcher fetch "10.1038/s41566-024-01234-5" --format markdown
 ```
+
+`fetch` writes the result to stdout and progress to stderr. With non-interactive stdin it skips prompts and uses any saved login. PDFs without a DOI use a digest of the article URL in the filename. `paper-fetcher cache clear` only removes recognized cache records whose filenames match their stored DOI.
 
 ### Batch fetch
 
@@ -152,9 +150,13 @@ When used as an MCP server, paper-fetcher exposes three tools:
 
 | Tool | Description |
 |------|-------------|
-| `search_papers` | Search for papers via Semantic Scholar (query, limit, year_range) |
-| `fetch_paper` | Fetch full text by DOI or URL (identifier, format) |
-| `get_paper_metadata` | Get paper metadata by DOI without downloading full text |
+| `search_papers` | Search for papers (query, limit, year_range, source) |
+| `fetch_paper` | Fetch a paper by DOI, arXiv ID or URL (identifier, format) |
+| `get_paper_metadata` | Get paper metadata without downloading full text (doi, source) |
+
+Both metadata tools accept `source="crossref"` and show the publication type when supplied. Changes to the saved email take effect on the next fetch.
+
+With `format="json"`, `fetch_paper` returns the paper fields plus `status`, `login_required` and `message`, even when login is required. The four possible statuses are `full_text`, `preview`, `metadata_only` and `unavailable`. The full-text check uses page structure and a minimum of 1,000 characters of body text. Short articles can be classified as previews, and pages without structural markers can still require manual verification.
 
 ## Project Structure
 

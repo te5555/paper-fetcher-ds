@@ -15,6 +15,8 @@
 
 安装脚本会在用户主目录的 `~/.hku-paper-dsh/` 创建独立虚拟环境，通过本地 stdio 检查工具签名，然后生成 `bundle/` 组合包。它不会写入 Harness 的 profile。Windows 没有 py 启动器时可用 python 替换 py -3。首次安装请留出约 1 GB 空间。
 
+macOS 上如果当前 Python 无法加载 `pyexpat`，首次安装会在本机查找可用的 Python 3.13 至 3.10，并显示选用的路径。若之前安装中断，虚拟环境已损坏，可先关闭服务并将 `~/.hku-paper-dsh/venv` 改名备份，再重新安装。请保留 `data` 目录。
+
 ## 2　接入 DeepSeek Harness
 
 推荐把安装脚本打印的整段中文安装请求复制到**本机 DeepSeek Harness 的创造模式**。它包含本机组合包的绝对路径。检查将要添加的配置后，按界面提示确认。若出现 restart-required，请重启 Harness 后新开会话。组合包仅插入一行官方 @deepseek-ai/dsh-mcp-client 配置，作用于当前 profile 下的会话。
@@ -32,7 +34,11 @@
 
 > 选取上面第一篇的 DOI，用 get_paper_metadata 和相同的 source 核对作者、年份、摘要。缺失的摘要明确标出。
 
-> 仅用 fetch_paper 尝试获取我指定的这一篇 DOI。报告是已有全文、只有摘要还是无法访问。若需登录就停下提醒我，不要读取或输出登录信息。
+> 仅用 fetch_paper 尝试获取我指定的这一篇 DOI。区分全文、预览、仅题录或摘要、无法获取。若需登录就停下提醒我，不要读取或输出登录信息。
+
+`fetch_paper` 支持 DOI、论文网址及带版本号的 arXiv 编号。直接查询 arXiv 无需登录或填写邮箱。修改邮箱后，下次获取论文时即生效。Crossref 检索和回查会显示数据源提供的文献类型。
+
+使用 `format="json"` 时，可从 `status` 读取 `full_text`、`preview`、`metadata_only` 或 `unavailable`。需要登录时，`login_required` 为真，`message` 给出登录提示，已有摘要仍会保留。全文判断依赖网页结构及至少 1,000 个正文字符，短文和没有明确标记的预览页仍需人工核对。
 
 检索和题录查询默认使用 Semantic Scholar。遇到 429 限流可稍后重试，或明确指定 source="crossref"。两个数据库的覆盖范围、摘要和引用计数不同，Crossref 来源字段也可能是书名或会议录。检索词与 DOI 会发往所选数据服务。无自动跨库转发。此包没有直连 Find@HKUL、Scopus 或 Web of Science 的专用检索接口。
 
@@ -49,6 +55,6 @@
 
 本版增加本地安装、自检、DeepSeek Harness 组合包生成、独立数据目录及 Crossref 可选检索。HKU 入口设为 HTTPS，登录仅在代理子域保存匹配的 Cookie。保留原项目三个 MCP 工具名。依赖版本见 [pyproject.toml](../pyproject.toml)。安装脚本在临时目录构建，生成的配置不会包含账号或密钥。
 
-Linux、Python 3.12 验证通过。使用官方 @deepseek-ai/dsh-mcp-client 0.3.0-rc.4 和 Cordis 测试环境解析生成的配置、连接 stdio、注册三个工具，并通过 Crossref 完成在线检索和 DOI 回查。测试未覆盖桌面端安装界面、真实 HKU 登录、付费全文获取或其他操作系统。
+Linux、Python 3.12 下曾使用官方 @deepseek-ai/dsh-mcp-client 0.3.0-rc.4 和 Cordis 测试环境验证组合包。macOS、Python 3.13 下已验证本地安装、stdio 工具发现、Crossref 在线检索与 DOI 回查，以及未登录时的 JSON 响应。测试未覆盖桌面端安装界面、真实 HKU 登录或付费全文获取。
 
 [DeepSeek Harness 配置组合包](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.zh.md) · [MCP 客户端](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.zh.md)

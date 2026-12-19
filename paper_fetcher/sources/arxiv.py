@@ -8,33 +8,28 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-ARXIV_API = "http://export.arxiv.org/api/query"
+ARXIV_API = "https://export.arxiv.org/api/query"
 ARXIV_PDF_BASE = "https://arxiv.org/pdf"
 ARXIV_ABS_BASE = "https://arxiv.org/abs"
 
 # Matches arXiv IDs like 2301.08745 or hep-ph/0601001
-ARXIV_ID_PATTERN = re.compile(r"(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+/\d{7}(?:v\d+)?)")
+ARXIV_ID_PATTERN = re.compile(
+    r"(?:arxiv:\s*|https?://(?:(?:www|export)\.)?arxiv\.org/(?:abs|pdf|html)/)?"
+    r"((?:\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7})(?:v\d+)?)"
+    r"(?:\.pdf)?(?:[?#].*)?",
+    re.IGNORECASE,
+)
 
 
 def extract_arxiv_id(text: str) -> str | None:
-    """Extract an arXiv ID from a string (URL, DOI, or raw ID).
-
-    Args:
-        text: Input that may contain an arXiv ID.
-
-    Returns:
-        arXiv ID string or None.
-    """
-    # Remove version suffix for matching
-    match = ARXIV_ID_PATTERN.search(text)
+    """Recognize an arXiv ID or article URL, preserving the requested version."""
+    match = ARXIV_ID_PATTERN.fullmatch(text.strip())
     return match.group(1) if match else None
 
 
 def get_pdf_url(arxiv_id: str) -> str:
     """Get the PDF download URL for an arXiv paper."""
-    # Strip version for clean URL
-    clean_id = re.sub(r"v\d+$", "", arxiv_id)
-    return f"{ARXIV_PDF_BASE}/{clean_id}.pdf"
+    return f"{ARXIV_PDF_BASE}/{arxiv_id}.pdf"
 
 
 def fetch_metadata(arxiv_id: str) -> dict:
@@ -46,8 +41,7 @@ def fetch_metadata(arxiv_id: str) -> dict:
     Returns:
         Dict with title, authors, abstract, year, etc.
     """
-    clean_id = re.sub(r"v\d+$", "", arxiv_id)
-    params = {"id_list": clean_id, "max_results": 1}
+    params = {"id_list": arxiv_id, "max_results": 1}
 
     try:
         resp = requests.get(ARXIV_API, params=params, timeout=10)
@@ -96,9 +90,9 @@ def fetch_metadata(arxiv_id: str) -> dict:
         "authors": authors,
         "abstract": abstract,
         "year": year,
-        "arxiv_id": clean_id,
-        "pdf_url": get_pdf_url(clean_id),
-        "url": f"{ARXIV_ABS_BASE}/{clean_id}",
+        "arxiv_id": arxiv_id,
+        "pdf_url": get_pdf_url(arxiv_id),
+        "url": f"{ARXIV_ABS_BASE}/{arxiv_id}",
     }
 
 

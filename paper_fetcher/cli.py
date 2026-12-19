@@ -3,6 +3,7 @@
 import logging
 import os
 import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 
 # Fix Windows console encoding for Unicode output
@@ -20,7 +21,7 @@ from rich.table import Table
 
 from .config import Config
 from .fetcher import PaperFetcher
-from .sources import semantic_scholar
+from .sources import arxiv, semantic_scholar
 
 app = typer.Typer(
     name="paper-fetcher",
@@ -69,40 +70,41 @@ def login(
 
 @app.command()
 def fetch(
-    identifier: str = typer.Argument(help="DOI or URL of the paper to fetch."),
+    identifier: str = typer.Argument(help="DOI, arXiv ID or URL of the paper to fetch."),
     output: str = typer.Option("", "--output", "-o", help="Output directory for PDFs."),
     format: str = typer.Option("json", "--format", "-f", help="Output format: json, markdown, text."),
     text_only: bool = typer.Option(False, "--text-only", "-t", help="Output only plain text (minimal tokens)."),
     no_cache: bool = typer.Option(False, "--no-cache", help="Bypass cache."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose logging."),
 ):
-    """Fetch a single paper by DOI or URL."""
+    """Fetch a single paper by DOI, arXiv ID or URL."""
     _setup_logging(verbose)
     config = Config.load()
-    _ensure_email(config)
+    interactive = sys.stdin.isatty()
+    if interactive and not arxiv.extract_arxiv_id(identifier):
+        with redirect_stdout(sys.stderr):
+            _ensure_email(config)
     if output:
         config.output_dir = output
 
-    fetcher = PaperFetcher(config)
+    fetcher = PaperFetcher(config, interactive=interactive)
     try:
-        console.print(f"[bold]Fetching:[/bold] {identifier}")
-        paper = fetcher.fetch(identifier, use_cache=not no_cache)
+        # Keep prompts, browser login instructions and progress out of the result.
+        with redirect_stdout(sys.stderr):
+            console.print(f"[bold]Fetching:[/bold] {identifier}")
+            paper = fetcher.fetch(identifier, use_cache=not no_cache)
+            if not paper.full_text:
+                console.print("[yellow]Warning: Could not extract full text.[/yellow]")
+            if paper.pdf_path:
+                console.print(f"[dim]PDF saved to: {paper.pdf_path}[/dim]")
+            console.print(f"[dim]Source: {paper.source}[/dim]")
 
-        if not paper.full_text and not paper.abstract:
-            console.print("[yellow]Warning: Could not extract full text.[/yellow]")
-
-        if text_only:
-            console.print(paper.to_text())
+        if text_only or format == "text":
+            typer.echo(paper.to_text())
         elif format == "markdown":
-            console.print(paper.to_markdown())
-        elif format == "text":
-            console.print(paper.to_text())
+            typer.echo(paper.to_markdown())
         else:
-            console.print(paper.to_json())
-
-        if paper.pdf_path:
-            console.print(f"\n[dim]PDF saved to: {paper.pdf_path}[/dim]")
-        console.print(f"[dim]Source: {paper.source}[/dim]")
+            typer.echo(paper.to_json())
 
     finally:
         fetcher.close()
@@ -182,7 +184,7 @@ def search(
     query: str = typer.Argument(help="Search query."),
     limit: int = typer.Option(10, "--limit", "-n", help="Maximum results."),
     year: str = typer.Option("", "--year", "-y", help="Year range, e.g., '2020-2024' or '2020-'."),
-    do_fetch: bool = typer.Option(False, "--fetch", help="Also fetch full text for results with DOIs."),
+    do_fetch: bool = typer.Option(False, "--fetch", help="Fetch results with DOIs or arXiv IDs."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose logging."),
 ):
     """Search for papers via Semantic Scholar."""

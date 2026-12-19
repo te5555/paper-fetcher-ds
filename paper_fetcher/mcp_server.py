@@ -1,5 +1,7 @@
 """MCP server exposing paper-fetcher tools for stdio hosts including DeepSeek Harness."""
 
+from dataclasses import asdict
+import json
 import logging
 import os
 import sys
@@ -28,10 +30,15 @@ _fetcher: PaperFetcher | None = None
 
 def _get_fetcher() -> PaperFetcher:
     global _fetcher
+    # The CLI and Harness installer can update settings while MCP is running.
+    config = Config.load()
+    if _fetcher is not None and _fetcher.config != config:
+        _fetcher.close()
+        _fetcher = None
     if _fetcher is None:
         # Non-interactive: the MCP server can't open a login browser, so on an
         # expired session it reports back instead of hanging.
-        _fetcher = PaperFetcher(Config.load(), interactive=False)
+        _fetcher = PaperFetcher(config, interactive=False)
     return _fetcher
 
 
@@ -41,57 +48,57 @@ _LOGIN_COMMAND = (
     else "paper-fetcher login"
 )
 _LOGIN_HINT = (
-    "\n\n---\n"
-    "⚠️ **HKU EZproxy 登录已过期（或尚未登录）**，付费墙全文无法获取。\n"
-    "请在终端运行一次：\n\n"
-    f"```\n{_LOGIN_COMMAND}\n```\n\n"
-    "浏览器弹出后登录 HKU，cookie 会保存下来；登录后重新调用本工具即可。\n"
-    "（cookie 有效期较短，过期后重跑上面这条命令即可。）"
+    "HKU EZproxy 登录已过期或尚未登录。请在终端运行以下命令，"
+    "在浏览器中登录 HKU 后重试。\n\n"
+    f"{_LOGIN_COMMAND}"
 )
 
 
 @mcp.tool()
 async def fetch_paper(identifier: str, format: str = "markdown") -> str:
-    """Fetch an academic paper's full text by DOI or URL.
+    """Fetch an academic paper's full text by DOI, arXiv ID, or URL.
 
     Uses Open Access sources (Unpaywall, arXiv) first, then falls back
     to HKU EZproxy for paywalled content. Results are cached locally.
+    JSON includes the paper fields, login_required, message, and a status of
+    "full_text", "preview", "metadata_only", or "unavailable".
 
     Args:
-        identifier: DOI (e.g. "10.1038/nphys1509") or article URL.
+        identifier: DOI, arXiv ID (e.g. "arxiv:2301.08745v1"), or article URL.
         format: Output format - "markdown" (default), "json", or "text".
     """
     fetcher = _get_fetcher()
     paper = fetcher.fetch(identifier)
 
-    # If EZproxy login is needed (and we couldn't get full text), tell the user
-    # exactly how to fix it instead of silently returning an abstract or nothing.
-    login_needed = fetcher._auth is not None and fetcher._auth.session_expired
+    if paper.full_text:
+        status, message = "full_text", ""
+    elif paper.preview:
+        status = "preview"
+        message = f"Only a preview is available for {identifier}."
+    elif paper.abstract or paper.title or paper.authors or paper.journal or paper.year:
+        status = "metadata_only"
+        message = f"Only metadata or an abstract is available for {identifier}."
+    else:
+        status = "unavailable"
+        message = f"Could not retrieve full text for {identifier}."
+
+    login_required = (
+        not paper.full_text and fetcher._auth is not None and fetcher._auth.session_expired
+    )
+    if login_required:
+        message += "\n\n" + _LOGIN_HINT
 
     if format == "json":
-        body = paper.to_json()
-    elif format == "text":
-        body = paper.to_text()
-    else:
-        body = paper.to_markdown(include_pdf_path=True)
+        data = asdict(paper)
+        data.update(status=status, login_required=login_required, message=message)
+        return json.dumps(data, indent=2, ensure_ascii=False)
 
-    if not paper.full_text:
-        if login_needed:
-            header = (
-                f"Only metadata/abstract available for: {identifier}\n"
-                f"Title: {paper.title}\nURL: {paper.url}"
-                if paper.abstract
-                else f"Could not retrieve full text for: {identifier}\n"
-                f"Title: {paper.title}\nURL: {paper.url}"
-            )
-            return header + _LOGIN_HINT
-        if not paper.abstract:
-            return (
-                f"Could not extract full text for: {identifier}\n"
-                f"Title: {paper.title}\nURL: {paper.url}"
-            )
-
-    return body
+    if message and paper.url and paper.url != identifier:
+        message += f"\n\nURL: {paper.url}"
+    if status == "unavailable" and not paper.pdf_path:
+        return message
+    body = paper.to_text() if format == "text" else paper.to_markdown(include_pdf_path=True)
+    return f"{message}\n\n{body}" if message else body
 
 
 @mcp.tool()
@@ -103,7 +110,7 @@ async def search_papers(
 ) -> str:
     """Search for academic papers. Select source="crossref" for an alternative when Semantic Scholar is rate limited.
 
-    Returns a list of papers with titles, authors, DOIs, and citation counts.
+    Returns titles, authors, DOIs, citation counts, and publication types when known.
     Use the DOIs from results with fetch_paper to get full text.
 
     Args:
@@ -131,6 +138,8 @@ async def search_papers(
             lines.append(f"- **Year:** {r.year}")
         if r.journal:
             lines.append(f"- **Venue:** {r.journal}")
+        if r.publication_type:
+            lines.append(f"- **Type:** {r.publication_type}")
         if r.doi:
             lines.append(f"- **DOI:** {r.doi}")
         elif r.arxiv_id:
@@ -167,6 +176,8 @@ async def get_paper_metadata(
         lines.append(f"**Year:** {result.year}")
     if result.journal:
         lines.append(f"**Venue:** {result.journal}")
+    if result.publication_type:
+        lines.append(f"**Type:** {result.publication_type}")
     lines.append(f"**DOI:** {result.doi}")
     if result.arxiv_id:
         lines.append(f"**arXiv:** {result.arxiv_id}")

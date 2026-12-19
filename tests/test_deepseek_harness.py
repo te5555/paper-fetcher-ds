@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,6 +17,16 @@ from paper_fetcher.sources import crossref, semantic_scholar, unpaywall
 
 
 class DeepSeekTests(unittest.TestCase):
+    def test_macos_installer_can_bootstrap_with_working_python(self):
+        working = sys.executable
+        with (
+            patch.object(install.sys, "platform", "darwin"),
+            patch.object(install.sys, "executable", "/unusable/python3"),
+            patch.dict(sys.modules, {"pyexpat": None}),
+            patch.object(install.shutil, "which", return_value=working),
+        ):
+            self.assertEqual(install.venv_python(), working)
+
     def test_bundle_uses_installed_interpreter_and_private_data(self):
         with tempfile.TemporaryDirectory(prefix="hku test ") as tmp:
             root = Path(tmp)

@@ -38,7 +38,7 @@ def _request_with_retry(url: str, params: dict) -> dict | None:
 
 @dataclass
 class SearchResult:
-    """A single search result from Semantic Scholar."""
+    """A single search result from a metadata provider."""
 
     title: str = ""
     authors: list[str] = field(default_factory=list)
@@ -50,6 +50,7 @@ class SearchResult:
     citation_count: int = 0
     s2_url: str = ""
     paper_id: str = ""
+    publication_type: str = ""
 
 
 def search(

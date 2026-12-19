@@ -7,7 +7,7 @@ import random
 import re
 import time
 from pathlib import Path
-from urllib.parse import urljoin, urlparse, urlunparse
+from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit, urlunparse
 
 import requests
 
@@ -20,10 +20,27 @@ from .sources import arxiv, unpaywall
 logger = logging.getLogger(__name__)
 
 DOI_PATTERN = re.compile(r"^10\.\d{4,9}/[^\s]+$")
+DOI_HOSTS = {"doi.org", "dx.doi.org"}
 EZPROXY_DOMAIN = "eproxy.lib.hku.hk"
 
 # Minimum full_text length to consider a fetch "successful"
 MIN_FULLTEXT_LEN = 1000
+
+
+def _has_full_text(paper: Paper) -> bool:
+    """Exclude known metadata, including references embedded in older caches."""
+    text = (paper.full_text or "").strip()
+    if len(text) < MIN_FULLTEXT_LEN:
+        return False
+    if paper.abstract or paper.references:
+        text = " ".join(text.split())
+        for part in (paper.abstract, *(paper.references or [])):
+            if isinstance(part, str) and part:
+                text = text.replace(" ".join(part.split()), "").strip()
+                if len(text) < MIN_FULLTEXT_LEN:
+                    return False
+    return len(text) >= MIN_FULLTEXT_LEN
+
 
 # ── Publisher PDF URL templates ──
 # Given a DOI like "10.1021/acsami.8b13329", construct direct PDF URL.
@@ -56,35 +73,53 @@ class PaperFetcher:
         return self._auth
 
     def fetch(self, identifier: str, use_cache: bool = True) -> Paper:
-        """Fetch a paper by DOI or URL.
+        """Fetch a paper by DOI, arXiv ID or URL.
 
         Args:
-            identifier: DOI, article URL, or EZproxy URL.
+            identifier: DOI, arXiv ID, article URL, or EZproxy URL.
             use_cache: Whether to check/use cached results.
 
         Returns:
             Paper object with extracted content.
         """
+        if self._auth is not None:
+            self._auth.session_expired = False
+
         doi = self._parse_doi(identifier)
-        url = self._parse_url(identifier)
 
         # Check cache — only return if the cached result has real full text
         if use_cache and doi:
             cached = self._load_cache(doi)
-            if cached and len(cached.full_text or "") >= MIN_FULLTEXT_LEN:
+            if cached and _has_full_text(cached):
                 logger.info("Loaded from cache (good full text): %s", doi)
                 return cached
             elif cached:
-                logger.info("Cache hit but full text too short (%d chars), re-fetching: %s",
-                            len(cached.full_text or ""), doi)
+                logger.info("Cached content incomplete, re-fetching: %s", doi)
 
+        arxiv_id = arxiv.extract_arxiv_id(identifier)
+        if arxiv_id:
+            paper = self._fetch_arxiv(arxiv_id, Paper())
+        else:
+            paper = self._fetch_article(identifier, doi)
+
+        if _has_full_text(paper):
+            paper.preview = ""
+            self._save_cache(paper)
+        elif paper.full_text:
+            # Keep partial text visible without reporting a successful fetch.
+            if paper.full_text.strip() != (paper.abstract or "").strip():
+                paper.preview = paper.preview or paper.full_text
+            paper.full_text = ""
+        return paper
+
+    def _fetch_article(self, identifier: str, doi: str | None) -> Paper:
+        url = self._parse_url(identifier)
         paper = Paper(doi=doi or "", url=url or "")
 
         # Step 1: Try Open Access sources first (if we have a DOI)
         if doi:
             oa_paper = self._try_open_access(doi)
-            if oa_paper and len(oa_paper.full_text or "") >= MIN_FULLTEXT_LEN:
-                self._save_cache(oa_paper)
+            if oa_paper and _has_full_text(oa_paper):
                 return oa_paper
             # Even if OA didn't get full text, preserve metadata
             if oa_paper:
@@ -106,19 +141,15 @@ class PaperFetcher:
         # Step 3: Try direct publisher PDF URL construction (before EZproxy HTML)
         if doi and not paper.pdf_path:
             pdf_paper = self._try_publisher_pdf(doi, url, paper)
-            if pdf_paper and len(pdf_paper.full_text or "") >= MIN_FULLTEXT_LEN:
-                self._save_cache(pdf_paper)
+            if pdf_paper and _has_full_text(pdf_paper):
                 return pdf_paper
+            if self._auth is not None and self._auth.session_expired:
+                # Both the PDF and HTML requests require the same login.
+                return paper
 
         # Step 4: Fetch via EZproxy
         self._rate_limit()
-        paper = self._fetch_via_ezproxy(url, paper)
-
-        # Save to cache only if we got real full text
-        if paper.doi and len(paper.full_text or "") >= MIN_FULLTEXT_LEN:
-            self._save_cache(paper)
-
-        return paper
+        return self._fetch_via_ezproxy(url, paper)
 
     def _try_open_access(self, doi: str) -> Paper | None:
         """Try to fetch paper from Open Access sources.
@@ -167,7 +198,7 @@ class PaperFetcher:
                     # Save PDF
                     pdf_path = self._save_pdf(doi, pdf_bytes)
                     paper.pdf_path = str(pdf_path) if pdf_path else ""
-                    if len(paper.full_text or "") >= MIN_FULLTEXT_LEN:
+                    if _has_full_text(paper):
                         return paper
                     else:
                         logger.warning(
@@ -191,7 +222,7 @@ class PaperFetcher:
                 self._apply_extracted(paper, extracted)
 
                 # If HTML extraction got enough text, return
-                if len(paper.full_text or "") >= MIN_FULLTEXT_LEN:
+                if _has_full_text(paper):
                     return paper
 
                 # HTML extraction was too short — try to find PDF link in the page
@@ -211,7 +242,7 @@ class PaperFetcher:
                             paper.full_text = pdf_extractor.extract_from_bytes(pdf_bytes)
                             pdf_path = self._save_pdf(doi, pdf_bytes)
                             paper.pdf_path = str(pdf_path) if pdf_path else ""
-                            if len(paper.full_text or "") >= MIN_FULLTEXT_LEN:
+                            if _has_full_text(paper):
                                 return paper
                     except requests.RequestException as e:
                         logger.warning("Failed to download PDF from HTML link: %s", e)
@@ -225,6 +256,7 @@ class PaperFetcher:
         """Fetch paper from arXiv."""
         logger.info("Fetching from arXiv: %s", arxiv_id)
         paper.source = "arxiv"
+        paper.url = f"{arxiv.ARXIV_ABS_BASE}/{arxiv_id}"
 
         # Get metadata
         meta = arxiv.fetch_metadata(arxiv_id)
@@ -233,14 +265,13 @@ class PaperFetcher:
             paper.authors = paper.authors or meta.get("authors", [])
             paper.abstract = meta.get("abstract", "")
             paper.year = paper.year or meta.get("year")
-            paper.url = meta.get("url", "")
 
         # Download PDF
         pdf_path = Path(self.config.output_dir) / f"arxiv_{arxiv_id.replace('/', '_')}.pdf"
         if arxiv.download_pdf(arxiv_id, str(pdf_path)):
             paper.pdf_path = str(pdf_path)
             paper.full_text = pdf_extractor.extract_text(pdf_path)
-            paper.figures = pdf_extractor.extract_figures(pdf_path)
+            paper.figures = pdf_extractor.extract_figures_from_text(paper.full_text)
 
         return paper
 
@@ -354,7 +385,7 @@ class PaperFetcher:
         if "pdf" in content_type:
             pdf_bytes = resp.content
             paper.full_text = pdf_extractor.extract_from_bytes(pdf_bytes)
-            pdf_path = self._save_pdf(paper.doi or "unknown", pdf_bytes)
+            pdf_path = self._save_pdf(paper.doi, pdf_bytes, url=url)
             paper.pdf_path = str(pdf_path) if pdf_path else ""
             return paper
 
@@ -393,10 +424,10 @@ class PaperFetcher:
                 ct = pdf_resp.headers.get("content-type", "").lower()
                 if "pdf" in ct and len(pdf_resp.content) > 10000:
                     pdf_bytes = pdf_resp.content
-                    pdf_path = self._save_pdf(paper.doi or "unknown", pdf_bytes)
+                    pdf_path = self._save_pdf(paper.doi, pdf_bytes, url=url)
                     paper.pdf_path = str(pdf_path) if pdf_path else ""
                     # If HTML extraction was poor, use PDF text
-                    if len(paper.full_text or "") < MIN_FULLTEXT_LEN:
+                    if not _has_full_text(paper):
                         paper.full_text = pdf_extractor.extract_from_bytes(pdf_bytes)
                         logger.info("Replaced HTML text with PDF text (%d chars)",
                                     len(paper.full_text or ""))
@@ -410,6 +441,7 @@ class PaperFetcher:
         paper.title = paper.title or extracted.get("title", "")
         paper.authors = paper.authors or extracted.get("authors", [])
         paper.abstract = paper.abstract or extracted.get("abstract", "")
+        paper.preview = extracted.get("preview") or paper.preview
         paper.full_text = extracted.get("full_text", "")
         paper.figures = extracted.get("figures", [])
         paper.references = extracted.get("references", [])
@@ -434,7 +466,7 @@ class PaperFetcher:
         if meta_pdf and meta_pdf.get("content"):
             pdf_url = meta_pdf["content"]
             logger.info("Found PDF URL in <meta citation_pdf_url>: %s", pdf_url)
-            return self._resolve_url(pdf_url, base)
+            return urljoin(base_url, pdf_url)
 
         # Strategy 2: Common <a> tag patterns
         for a in soup.find_all("a", href=True):
@@ -442,20 +474,9 @@ class PaperFetcher:
             text = a.get_text(strip=True).lower()
             classes = " ".join(a.get("class", []))
 
-            if any(kw in text for kw in ["pdf", "download pdf", "full text pdf",
-                                          "view pdf", "get pdf"]):
-                return self._resolve_url(href, base)
-            if any(kw in classes for kw in ["pdf", "download-pdf", "pdf-download",
-                                             "article-pdf", "article__pdf"]):
-                return self._resolve_url(href, base)
-            if href.endswith(".pdf"):
-                return self._resolve_url(href, base)
-            # ACS-specific: /doi/pdf/ links
-            if "/doi/pdf/" in href:
-                return self._resolve_url(href, base)
-            # Wiley-specific: /doi/pdfdirect/ or /doi/epdf/
-            if "/doi/pdfdirect/" in href or "/doi/epdf/" in href:
-                return self._resolve_url(href, base)
+            if ("pdf" in text or "pdf" in classes or href.endswith(".pdf")
+                    or any(p in href for p in ("/doi/pdf/", "/doi/pdfdirect/", "/doi/epdf/"))):
+                return urljoin(base_url, href)
 
         # Strategy 3: Construct from known publisher URL patterns
         path = parsed.path
@@ -555,16 +576,6 @@ class PaperFetcher:
             return sd_url
         return url
 
-    def _resolve_url(self, href: str, base: str) -> str:
-        """Resolve a relative URL against a base."""
-        if href.startswith("http"):
-            return href
-        if href.startswith("//"):
-            return "https:" + href
-        if href.startswith("/"):
-            return base + href
-        return base + "/" + href
-
     def _parse_doi(self, identifier: str) -> str | None:
         """Extract DOI from identifier."""
         identifier = identifier.strip()
@@ -573,10 +584,11 @@ class PaperFetcher:
         if DOI_PATTERN.match(identifier):
             return identifier
 
-        # DOI URL
-        for prefix in ["https://doi.org/", "http://doi.org/", "https://dx.doi.org/"]:
-            if identifier.lower().startswith(prefix):
-                return identifier[len(prefix):]
+        # Ignore resolver tracking parameters and fragments.
+        parsed = urlsplit(identifier)
+        if parsed.hostname in DOI_HOSTS:
+            doi = unquote(parsed.path.lstrip("/"))
+            return doi if DOI_PATTERN.fullmatch(doi) else None
 
         # Try to extract DOI from URL path
         doi_match = re.search(r"(10\.\d{4,9}/[^\s&?#]+)", identifier)
@@ -586,25 +598,41 @@ class PaperFetcher:
         return None
 
     def _parse_url(self, identifier: str) -> str | None:
-        """Extract URL from identifier."""
+        """Keep article URLs, but resolve DOI links through the DOI pipeline."""
         identifier = identifier.strip()
-        if identifier.startswith("http"):
+        parsed = urlsplit(identifier)
+        if (parsed.scheme in {"http", "https"} and parsed.hostname
+                and parsed.hostname not in DOI_HOSTS):
             return identifier
-        if DOI_PATTERN.match(identifier):
-            return None  # Pure DOI, not a URL
         return None
 
     def _resolve_doi(self, doi: str) -> str | None:
-        """Resolve a DOI to its target URL."""
+        """Find a publisher URL even when a server rejects HEAD requests."""
+        url = "https://doi.org/" + quote(doi, safe="/:;()")
+        options = {
+            "allow_redirects": True,
+            "timeout": 10,
+            "headers": {"User-Agent": "paper-fetcher/0.1"},
+        }
+
+        def publisher_url(resp: requests.Response) -> str | None:
+            # A gated publisher still gives us the URL needed for EZproxy.
+            if 200 <= resp.status_code < 300 or resp.status_code in (401, 403, 405):
+                return self._parse_url(resp.url)
+            return None
+
         try:
-            resp = requests.head(
-                f"https://doi.org/{doi}",
-                allow_redirects=True,
-                timeout=10,
-                headers={"User-Agent": "paper-fetcher/0.1"},
-            )
-            if resp.status_code == 200:
-                return resp.url
+            resp = requests.head(url, **options)
+            target = publisher_url(resp)
+            if target or resp.status_code in (404, 410, 429):
+                return target
+        except requests.RequestException as e:
+            logger.debug("HEAD failed for %s: %s", doi, e)
+
+        try:
+            # Follow redirects without downloading the article or PDF.
+            with requests.get(url, stream=True, **options) as resp:
+                return publisher_url(resp)
         except requests.RequestException as e:
             logger.warning("Failed to resolve DOI %s: %s", doi, e)
         return None
@@ -619,9 +647,16 @@ class PaperFetcher:
             time.sleep(sleep_time)
         self._last_request_time = time.time()
 
-    def _save_pdf(self, doi: str, pdf_bytes: bytes) -> Path | None:
+    def _save_pdf(self, doi: str, pdf_bytes: bytes, *, url: str = "") -> Path | None:
         """Save PDF to output directory."""
-        safe_name = re.sub(r"[^\w\-.]", "_", doi)
+        if doi:
+            # Preserve the usual 10.xxxx_suffix name, escaping any further slashes.
+            safe_name = quote(doi.replace("/", "_", 1), safe="")
+            if len(safe_name) > 220:
+                safe_name = "doi-" + hashlib.sha256(doi.encode()).hexdigest()
+        else:
+            # Keep query strings out of filenames while distinguishing article URLs.
+            safe_name = "url-" + hashlib.sha256(url.encode() or pdf_bytes).hexdigest()[:24]
         pdf_path = Path(self.config.output_dir) / f"{safe_name}.pdf"
         try:
             pdf_path.parent.mkdir(parents=True, exist_ok=True)
@@ -639,14 +674,23 @@ class PaperFetcher:
 
     def _load_cache(self, doi: str) -> Paper | None:
         """Load a cached paper result."""
-        path = self._cache_key(doi)
-        if not path.exists():
+        paper = self._read_cache_entry(self._cache_key(doi))
+        return paper if paper and paper.doi == doi else None
+
+    def _read_cache_entry(self, path: Path) -> Paper | None:
+        """Only recognize regular files whose name matches the stored DOI."""
+        if path.is_symlink() or not path.is_file():
             return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("full_text"), str):
+                return None
+            doi = data.get("doi")
+            if not isinstance(doi, str) or not doi or self._cache_key(doi) != path:
+                return None
             return Paper.from_json(data)
-        except (json.JSONDecodeError, OSError) as e:
-            logger.warning("Failed to load cache for %s: %s", doi, e)
+        except (ValueError, OSError) as e:
+            logger.warning("Failed to load cache file %s: %s", path, e)
             return None
 
     def _save_cache(self, paper: Paper):
@@ -657,7 +701,7 @@ class PaperFetcher:
         """
         if not paper.doi:
             return
-        if len(paper.full_text or "") < MIN_FULLTEXT_LEN:
+        if not _has_full_text(paper):
             logger.info(
                 "Skipping cache save for %s: full_text too short (%d chars)",
                 paper.doi, len(paper.full_text or ""),
@@ -674,10 +718,10 @@ class PaperFetcher:
     def clear_cache(self):
         """Clear all cached results."""
         cache_dir = Path(self.config.cache_dir)
-        if cache_dir.exists():
-            for f in cache_dir.glob("*.json"):
-                f.unlink()
-            logger.info("Cache cleared.")
+        for path in cache_dir.glob("*.json"):
+            if re.fullmatch(r"[0-9a-f]{32}", path.stem) and self._read_cache_entry(path):
+                path.unlink()
+        logger.info("Cache cleared.")
 
     def close(self):
         """Clean up resources."""

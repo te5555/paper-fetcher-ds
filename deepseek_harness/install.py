@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import venv
 
 ROOT = Path.home() / ".hku-paper-dsh"
 ENV = ROOT / "venv"
@@ -23,12 +22,32 @@ def run(*args):
     subprocess.run(list(map(str, args)), check=True)
 
 
+def venv_python():
+    """A mismatched macOS libexpat can prevent pip from starting."""
+    if sys.platform != "darwin":
+        return sys.executable
+    try:
+        import pyexpat
+        return sys.executable
+    except ImportError:
+        for name in ("python3.13", "python3.12", "python3.11", "python3.10"):
+            python = shutil.which(name)
+            if python and subprocess.run(
+                [python, "-I", "-c", "import pyexpat, venv, ensurepip"],
+                capture_output=True,
+            ).returncode == 0:
+                print(f"当前 Python 无法加载 pyexpat，改用 {python} 创建环境。")
+                return python
+        raise SystemExit("当前 Python 无法加载 pyexpat。请使用正常的 Python 3.10+ 重新安装。")
+
+
 def install():
     if not (SOURCE / "pyproject.toml").is_file():
         raise SystemExit("请完整解压压缩包后再运行安装脚本。")
     ROOT.mkdir(mode=0o700, exist_ok=True)
     if not PYTHON.exists():
-        venv.EnvBuilder(with_pip=True).create(ENV)
+        # Use the platform defaults (symlinks on POSIX), including for Python shims.
+        run(venv_python(), "-I", "-m", "venv", ENV)
     # Build in a temporary copy so the distribution directory stays read-only.
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "source"

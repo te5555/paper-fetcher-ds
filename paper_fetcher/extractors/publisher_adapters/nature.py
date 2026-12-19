@@ -4,6 +4,8 @@ import re
 
 from bs4 import BeautifulSoup
 
+from ._body import extract_article_text
+
 
 def can_handle(url: str) -> bool:
     """Check if this adapter can handle the given URL."""
@@ -24,20 +26,12 @@ def extract(html: str, url: str = "") -> dict:
     for tag in soup.find_all(["script", "style", "nav"]):
         tag.decompose()
 
-    title = _extract_title(soup)
-    authors = _extract_authors(soup)
-    abstract = _extract_abstract(soup)
-    full_text = _extract_body(soup)
-    figures = _extract_figures(soup)
-    references = _extract_references(soup)
-
     return {
-        "title": title,
-        "authors": authors,
-        "abstract": abstract,
-        "full_text": full_text,
-        "figures": figures,
-        "references": references,
+        "title": _extract_title(soup),
+        "authors": _extract_authors(soup),
+        "figures": _extract_figures(soup),
+        "references": _extract_references(soup),
+        **extract_article_text(soup, _extract_abstract(soup), _extract_body),
     }
 
 

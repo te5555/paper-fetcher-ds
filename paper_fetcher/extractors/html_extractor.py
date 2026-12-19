@@ -18,7 +18,7 @@ def extract(html: str, url: str = "") -> dict:
         url: The URL the HTML was fetched from (used for publisher detection).
 
     Returns:
-        Dict with title, authors, abstract, full_text, figures, references.
+        Dict with title, authors, abstract, full_text, preview, figures, references.
     """
     # Try publisher-specific adapters first
     for adapter in _ADAPTERS:

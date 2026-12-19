@@ -4,6 +4,8 @@ import re
 
 from bs4 import BeautifulSoup
 
+from ._body import extract_article_text
+
 
 def can_handle(url: str) -> bool:
     """Check if this adapter can handle the given URL."""
@@ -23,10 +25,9 @@ def extract(html: str, url: str = "") -> dict:
     return {
         "title": _extract_title(soup),
         "authors": _extract_authors(soup),
-        "abstract": _extract_abstract(soup),
-        "full_text": _extract_body(soup),
         "figures": _extract_figures(soup),
         "references": _extract_references(soup),
+        **extract_article_text(soup, _extract_abstract(soup), _extract_body),
     }
 
 
@@ -117,6 +118,7 @@ def _extract_body(soup: BeautifulSoup) -> str:
         )
         if article:
             for junk in article.select(
+                "h1 .title-text, h1.article-header__title, "
                 "#bibliography, section.bibliography, ol.references, "
                 "div.RecommendedArticles, div.recommended-articles, "
                 "section[aria-label='references']"

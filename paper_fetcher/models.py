@@ -20,6 +20,7 @@ class Paper:
     source: str = ""  # "ezproxy" | "open_access" | "arxiv"
     pdf_path: str = ""
     url: str = ""
+    preview: str = ""
 
     def to_json(self, indent: int = 2) -> str:
         """Serialize to JSON string."""
@@ -55,6 +56,8 @@ class Paper:
             lines.append("")
             lines.append(self.full_text)
             lines.append("")
+        elif self.preview:
+            lines.extend(["## Preview", "", self.preview, ""])
 
         if self.figures:
             lines.append("## Figures")
@@ -83,6 +86,8 @@ class Paper:
             parts.append("")
         if self.full_text:
             parts.append(self.full_text)
+        elif self.preview:
+            parts.extend(["Preview:", self.preview])
         return "\n".join(parts)
 
     @classmethod

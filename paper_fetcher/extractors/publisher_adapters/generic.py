@@ -2,7 +2,9 @@
 
 import re
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup
+
+from ._body import extract_article_text
 
 
 def extract(html: str, url: str = "") -> dict:
@@ -13,7 +15,7 @@ def extract(html: str, url: str = "") -> dict:
         url: The URL the HTML was fetched from.
 
     Returns:
-        Dict with title, abstract, full_text, figures, references.
+        Dict with title, authors, abstract, full_text, preview, figures, references.
     """
     soup = BeautifulSoup(html, "lxml")
 
@@ -21,20 +23,12 @@ def extract(html: str, url: str = "") -> dict:
     for tag in soup.find_all(["script", "style", "nav", "header", "footer", "aside"]):
         tag.decompose()
 
-    title = _extract_title(soup)
-    abstract = _extract_abstract(soup)
-    full_text = _extract_body(soup)
-    figures = _extract_figures(soup)
-    references = _extract_references(soup)
-    authors = _extract_authors(soup)
-
     return {
-        "title": title,
-        "authors": authors,
-        "abstract": abstract,
-        "full_text": full_text,
-        "figures": figures,
-        "references": references,
+        "title": _extract_title(soup),
+        "authors": _extract_authors(soup),
+        "figures": _extract_figures(soup),
+        "references": _extract_references(soup),
+        **extract_article_text(soup, _extract_abstract(soup), _extract_body),
     }
 
 
