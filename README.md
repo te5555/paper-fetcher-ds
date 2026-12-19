@@ -2,6 +2,16 @@
 
 [南京大学 NJU 使用指南](#nju) · [HKU 登录](#将来有-hku-权限时) · [常见问题](FAQ.md)
 
+## 科研用途免责声明 / Research use disclaimer
+
+**本项目仅用于科研**，旨在探索 AI Agent 如何检索文献并核对原文证据。请勿将本项目用作文献爬虫、绕过访问控制或未经许可批量下载论文。
+
+即使你能通过机构账号阅读全文，也请在自动下载或将正文发送给 AI 模型前，确认所在机构的规定和出版商的许可条款允许相应用途。
+
+**This project is intended solely for research** into how AI agents search scholarly literature and verify claims against the original text. Do not deploy it as a web crawler, bypass access controls, or download papers in bulk without permission.
+
+Institutional access to an article does not by itself authorize automated downloads or sharing the text with an AI model. Check your institution’s rules and the publisher’s license before use.
+
 ## Codex · 无账号快速开始
 
 需要 Git 和 Python 3.10 以上版本（推荐 3.12）。在准备存放项目的目录中运行以下命令。
