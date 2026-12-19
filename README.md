@@ -1,5 +1,22 @@
 # paper-fetcher
 
+## DeepSeek Harness · HKU
+
+[中文安装指南](deepseek_harness/README.md) · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+
+Run the local installer from this checkout with Python 3.10+ (3.12 recommended). It creates a separate environment, checks MCP discovery and prints the local bundle path. No Claude Code installation is needed.
+
+```bash
+cd deepseek_harness
+python install.py
+# Optional, for HKU subscription access via Chrome
+python install.py login
+```
+
+Use the printed instructions to register the bundle in your local Harness profile. Search and metadata tools default to Semantic Scholar. Pass `source="crossref"` to choose Crossref explicitly. The HKU login applies to individual full-text requests. The installer keeps its login and cache under `~/.hku-paper-dsh/data` and leaves the default CLI configuration intact.
+
+## Overview
+
 An MCP server and CLI tool for fetching academic paper full texts. Designed to work as a [Claude Code](https://docs.anthropic.com/en/docs/claude-code) MCP tool, enabling AI-assisted literature review and research workflows.
 
 ## How It Works
@@ -29,8 +46,8 @@ For each paper request, it tries Open Access sources first. If the paper is payw
 
 ```bash
 # Clone the repository
-git clone https://github.com/YOUR_USERNAME/paper-fetcher.git
-cd paper-fetcher
+git clone https://github.com/te5555/paper-fetcher-ds.git
+cd paper-fetcher-ds
 
 # Install in development mode
 pip install -e .
@@ -113,7 +130,7 @@ Configuration is stored at `~/.paper-fetcher/config.json` and includes:
 
 | Field | Description | Default |
 |-------|-------------|---------|
-| `proxy_base` | Your institution's EZproxy login URL | `http://eproxy.lib.hku.hk/login?url=` |
+| `proxy_base` | Your institution's EZproxy login URL | `https://eproxy.lib.hku.hk/login?url=` |
 | `email` | Email for Unpaywall API (OA detection) | `""` (set via CLI) |
 | `output_dir` | Directory for downloaded PDFs | `~/.paper-fetcher/papers` |
 | `cache_dir` | Directory for cached results | `~/.paper-fetcher/cache` |

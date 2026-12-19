@@ -2,19 +2,20 @@
 
 import json
 import logging
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_BASE_DIR = Path.home() / ".paper-fetcher"
+DEFAULT_BASE_DIR = Path(os.environ.get("PAPER_FETCHER_HOME") or (Path.home() / ".paper-fetcher")).expanduser()
 
 
 @dataclass
 class Config:
     """Paper fetcher configuration."""
 
-    proxy_base: str = "http://eproxy.lib.hku.hk/login?url="
+    proxy_base: str = "https://eproxy.lib.hku.hk/login?url="
     email: str = ""  # Set via 'paper-fetcher config-cmd --email your@email.com'
     output_dir: str = ""
     cache_dir: str = ""

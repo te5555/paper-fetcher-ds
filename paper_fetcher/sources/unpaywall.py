@@ -34,9 +34,11 @@ def check_oa(doi: str, email: str = "paper-fetcher@example.com") -> OAResult:
     Returns:
         OAResult with OA URLs if available.
     """
-    url = f"{UNPAYWALL_API}/{doi}?email={email}"
+    if not email:
+        return OAResult()
+    url = f"{UNPAYWALL_API}/{doi}"
     try:
-        resp = requests.get(url, timeout=10)
+        resp = requests.get(url, params={"email": email}, timeout=10)
         if resp.status_code == 404:
             logger.info("DOI %s not found in Unpaywall.", doi)
             return OAResult()

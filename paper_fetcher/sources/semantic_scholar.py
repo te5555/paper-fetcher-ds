@@ -32,8 +32,8 @@ def _request_with_retry(url: str, params: dict) -> dict | None:
             if attempt < MAX_RETRIES - 1:
                 time.sleep(2)
             else:
-                return None
-    return None
+                raise RuntimeError("Semantic Scholar request failed. Check network access and retry later.") from None
+    raise RuntimeError("Semantic Scholar rate limit reached. Retry later.")
 
 
 @dataclass

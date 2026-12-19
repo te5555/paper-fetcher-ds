@@ -1,6 +1,7 @@
 """EZproxy authentication management using Selenium."""
 
 import json
+from urllib.parse import urlsplit
 import logging
 import time
 from pathlib import Path
@@ -26,6 +27,7 @@ class EZProxyAuth:
 
     def __init__(self, config: Config | None = None):
         self.config = config or Config()
+        self.proxy_domain = urlsplit(self.config.proxy_base).hostname or EZPROXY_DOMAIN
         self.config.ensure_dirs()
         self._session: requests.Session | None = None
         self._driver: webdriver.Chrome | None = None
@@ -104,7 +106,8 @@ class EZProxyAuth:
             self.session.cookies.set(
                 cookie["name"],
                 cookie["value"],
-                domain=cookie.get("domain", ""),
+                domain=cookie.get("domain") or self.proxy_domain,
+                secure=True,
                 path=cookie.get("path", "/"),
             )
 
@@ -117,11 +120,13 @@ class EZProxyAuth:
         try:
             resp = self.session.get(proxy_url, timeout=15, allow_redirects=True)
             # If we end up on the login page, session is invalid
-            if "login" in resp.url.lower() and EZPROXY_DOMAIN in resp.url:
+            if "login" in resp.url.lower() and self.proxy_domain in resp.url:
                 logger.info("Session expired - cookies are no longer valid.")
                 return False
             # Check if we got proxied content (domain rewritten)
-            if EZPROXY_DOMAIN in resp.url or resp.status_code == 200:
+            page = urlsplit(resp.url)
+            if (page.scheme == "https" and (page.hostname or "").endswith("." + self.proxy_domain)
+                    and resp.ok):
                 return True
         except requests.RequestException as e:
             logger.warning("Session validation failed: %s", e)
@@ -133,8 +138,6 @@ class EZProxyAuth:
         # Don't use --user-data-dir to avoid conflicts with running Chrome
         options.add_argument("--no-first-run")
         options.add_argument("--no-default-browser-check")
-        options.add_argument("--remote-allow-origins=*")
-        options.add_experimental_option("excludeSwitches", ["enable-automation"])
 
         try:
             service = Service(ChromeDriverManager().install())
@@ -160,7 +163,6 @@ class EZProxyAuth:
         max_wait = 600  # 10 minutes
         poll_interval = 3
         elapsed = 0
-        last_url = ""
 
         while elapsed < max_wait:
             time.sleep(poll_interval)
@@ -169,34 +171,11 @@ class EZProxyAuth:
             try:
                 current_url = self._driver.current_url
 
-                # Log URL changes so user can debug
-                if current_url != last_url:
-                    logger.info("Browser URL: %s", current_url)
-                    last_url = current_url
-
-                # Detection: URL contains eproxy domain and is not a login page
-                if EZPROXY_DOMAIN in current_url and "login" not in current_url.lower():
-                    logger.info("Login detected! URL: %s", current_url)
+                page = urlsplit(current_url)
+                if (page.scheme == "https" and (page.hostname or "").endswith("." + self.proxy_domain)
+                        and "login" not in page.path.lower() and self._driver.get_cookies()):
                     self._save_browser_cookies()
-                    print("\n  Login successful! Cookies saved.\n")
-                    self._close_browser()
-                    return True
-
-                # Detection: URL was rewritten (e.g. www-nature-com.eproxy...)
-                if ".eproxy.lib.hku.hk" in current_url:
-                    logger.info("Login detected via rewritten URL: %s", current_url)
-                    self._save_browser_cookies()
-                    print("\n  Login successful! Cookies saved.\n")
-                    self._close_browser()
-                    return True
-
-                # Detection: check cookies for EZproxy session cookie
-                cookies = self._driver.get_cookies()
-                ez_cookies = [c for c in cookies if "ezproxy" in c.get("domain", "").lower()]
-                if ez_cookies:
-                    logger.info("Login detected via EZproxy cookies.")
-                    self._save_browser_cookies()
-                    print("\n  Login successful! Cookies saved.\n")
+                    print("HKU proxy page reached. Session saved locally.")
                     self._close_browser()
                     return True
 
@@ -215,7 +194,11 @@ class EZProxyAuth:
         if not self._driver:
             return
 
-        cookies = self._driver.get_cookies()
+        cookies = [c for c in self._driver.get_cookies()
+                   if c.get("domain", "").lstrip(".") == self.proxy_domain or
+                   c.get("domain", "").endswith("." + self.proxy_domain)]
+        if not cookies:
+            raise RuntimeError("Proxy cookies not available.")
         cookie_path = Path(self.config.cookie_path)
         cookie_path.write_text(
             json.dumps(cookies, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -227,7 +210,8 @@ class EZProxyAuth:
             self.session.cookies.set(
                 cookie["name"],
                 cookie["value"],
-                domain=cookie.get("domain", ""),
+                domain=cookie.get("domain") or self.proxy_domain,
+                secure=True,
                 path=cookie.get("path", "/"),
             )
 
@@ -242,7 +226,8 @@ class EZProxyAuth:
 
     def get_proxied_url(self, url: str) -> str:
         """Convert a regular URL to an EZproxy URL."""
-        if EZPROXY_DOMAIN in url:
+        host = urlsplit(url).hostname or ""
+        if host == self.proxy_domain or host.endswith("." + self.proxy_domain):
             return url  # Already proxied
         return self.config.proxy_base + url
 
@@ -267,13 +252,11 @@ class EZProxyAuth:
         options.add_argument("--headless=new")
         options.add_argument("--no-first-run")
         options.add_argument("--no-default-browser-check")
-        options.add_argument("--disable-blink-features=AutomationControlled")
         options.add_argument("--window-size=1280,1696")
         options.add_argument(
             "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         )
-        options.add_experimental_option("excludeSwitches", ["enable-automation"])
 
         try:
             service = Service(ChromeDriverManager().install())
@@ -311,7 +294,7 @@ class EZProxyAuth:
             params = {
                 "name": c["name"],
                 "value": c["value"],
-                "domain": c.get("domain", "." + EZPROXY_DOMAIN),
+                "domain": c.get("domain", "." + self.proxy_domain),
                 "path": c.get("path", "/"),
                 "secure": bool(c.get("secure", False)),
             }
