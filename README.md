@@ -10,7 +10,9 @@ cd paper-fetcher-ds
 python3 -I scripts/setup_codex.py --install
 ```
 
-Windows 可将 `python3` 换成 `py -3`。脚本在当前仓库创建 `.venv`，安装依赖并通过真实的 MCP stdio 连接检查三个工具。检查成功后，才将 `hkupapers` 注册到项目的 `.codex/config.toml`。无需 HKU 账号、Chrome 或 Unpaywall 邮箱。
+用 `python3 --version` 检查版本。如果 macOS 的 `python3` 仍指向 3.9，可将命令中的 `python3` 换成已安装的 `python3.13`。Windows 可使用 `py -3`。
+
+脚本在当前仓库创建 `.venv`，安装依赖并通过真实的 MCP stdio 连接检查三个工具。检查成功后，才将 `hkupapers` 注册到项目的 `.codex/config.toml`。无需 HKU 账号、Chrome 或 Unpaywall 邮箱。
 
 在 Codex 中打开这个仓库，确认信任项目后重新打开会话。可在项目目录运行 `codex mcp get hkupapers` 查看配置，也可在 Codex CLI 中用 `/mcp` 检查工具。配置仅对这个项目生效，参见 [Codex MCP 配置说明](https://developers.openai.com/codex/mcp/)。
 

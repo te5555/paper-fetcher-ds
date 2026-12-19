@@ -99,6 +99,36 @@ class PublicModeTests(unittest.TestCase):
         self.assertFalse(result["login_required"])
         self.assertEqual(result["access_issue"], "blocked_url")
 
+    def test_retry_transient_connection_failure_once(self):
+        url = "https://journal.example/10.1234/mix"
+        with (
+            patch("time.sleep"),
+            patch("requests.Session.send", side_effect=[
+                requests.ConnectionError("connection reset"),
+                response(url, pdf("10.1234/mix"), "application/pdf"),
+            ]) as send,
+        ):
+            result = self.call(url)
+        self.assertEqual(result["status"], "full_text")
+        self.assertEqual(send.call_count, 2)
+
+    def test_retry_is_bounded_and_never_retries_denial_or_rate_limit(self):
+        url = "https://journal.example/1"
+        for failure, reason, count in [
+            (requests.Timeout(), "network_error", 2),
+            (requests.exceptions.SSLError(), "network_error", 1),
+            (response(url, b"", status=403), "access_denied", 1),
+            (response(url, b"", status=429), "rate_limited", 1),
+        ]:
+            with (
+                self.subTest(reason=reason),
+                patch("time.sleep"),
+                patch("requests.Session.send", side_effect=[failure] * count) as send,
+            ):
+                result = self.call(url)
+                self.assertEqual(result["access_issue"], reason)
+                self.assertEqual(send.call_count, count)
+
     def test_open_mode_env_overrides_saved_login_setting(self):
         (self.root / "config.json").write_text('{"open_access_only": false}')
         self.assertTrue(getattr(Config.load(), "open_access_only", False))
