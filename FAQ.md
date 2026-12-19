@@ -28,8 +28,10 @@
 
 ## 6. 支持其他学校吗？
 
+南京大学请参阅 [NJU 使用指南](README.md#nju)，使用 `--institution nju`。需要订阅权限时由读者本人通过 CARSI 或 VPN 访问。NJU 模式无需填写 `proxy_base`。
+
 `proxy_base` 可以配置为其他机构的 HTTPS EZproxy 登录地址。不同学校的域名改写、登录流程和资源订阅可能不同，需单独验证兼容性。
 
 ## 7. 需要安装什么环境？
 
-需要 Python 3.10 或更新版本。Codex 安装脚本会创建项目虚拟环境并检查 MCP 工具。仅在使用机构登录时才需要 Chrome。
+需要 Python 3.10 或更新版本。Codex 安装脚本会创建项目虚拟环境并检查 MCP 工具。HKU 浏览器登录需要 Chrome。NJU 模式可使用学校支持的浏览器。

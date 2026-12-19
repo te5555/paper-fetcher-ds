@@ -8,7 +8,16 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_BASE_DIR = Path(os.environ.get("PAPER_FETCHER_HOME") or (Path.home() / ".paper-fetcher")).expanduser()
+
+def nju_home() -> Path:
+    """Also find the NJU profile when the import CLI runs outside Codex."""
+    return Path(os.environ.get("PAPER_FETCHER_HOME") or Path.home() / ".hku-paper-codex" / "nju").expanduser()
+
+
+DEFAULT_BASE_DIR = (
+    nju_home() if os.environ.get("PAPER_FETCHER_INSTITUTION") == "nju"
+    else Path(os.environ.get("PAPER_FETCHER_HOME") or Path.home() / ".paper-fetcher").expanduser()
+)
 
 
 @dataclass
@@ -24,12 +33,18 @@ class Config:
     request_delay_min: float = 2.0
     request_delay_max: float = 5.0
     open_access_only: bool = False
+    institution: str = ""
 
     def __post_init__(self):
         # A host may limit a saved profile to public sources for this process.
         mode = os.environ.get("PAPER_FETCHER_OPEN_ACCESS_ONLY")
         if mode is not None:
             self.open_access_only = mode.strip().lower() not in ("0", "false", "no")
+        self.institution = os.environ.get("PAPER_FETCHER_INSTITUTION", self.institution)
+        if self.institution not in ("", "nju", "hku", "public"):
+            raise ValueError("Unknown PAPER_FETCHER_INSTITUTION. Use nju, hku or public.")
+        if self.institution in ("nju", "public"):
+            self.open_access_only = True
         base = DEFAULT_BASE_DIR
         if not self.output_dir:
             self.output_dir = str(base / "papers")
@@ -43,13 +58,17 @@ class Config:
     @property
     def try_public_article(self) -> bool:
         """Keep anonymous DOI and publisher access when Codex enables HKU."""
-        return self.open_access_only or os.environ.get("PAPER_FETCHER_CODEX") == "1"
+        return self.institution != "nju" and (
+            self.open_access_only or os.environ.get("PAPER_FETCHER_CODEX") == "1"
+        )
 
     def ensure_dirs(self):
         """Create all necessary directories."""
-        for d in [self.output_dir, self.cache_dir, self.chrome_profile_dir]:
+        for d in [self.output_dir, self.cache_dir]:
             Path(d).mkdir(parents=True, exist_ok=True)
-        Path(self.cookie_path).parent.mkdir(parents=True, exist_ok=True)
+        if self.institution != "nju":
+            Path(self.chrome_profile_dir).mkdir(parents=True, exist_ok=True)
+            Path(self.cookie_path).parent.mkdir(parents=True, exist_ok=True)
 
     def save(self, path: Path | None = None):
         """Save config to JSON file."""

@@ -1,7 +1,11 @@
 """Data models for paper-fetcher."""
 
 import json
+import re
 from dataclasses import asdict, dataclass, field
+
+DOI_PATTERN = re.compile(r"^10\.\d{4,9}/[^\s]+$")
+MIN_FULLTEXT_LEN = 1000
 
 
 @dataclass
@@ -17,11 +21,12 @@ class Paper:
     full_text: str = ""
     figures: list[str] = field(default_factory=list)
     references: list[str] = field(default_factory=list)
-    source: str = ""  # "ezproxy" | "open_access" | "arxiv"
+    source: str = ""  # "ezproxy" | "open_access" | "arxiv" | "local_pdf"
     pdf_path: str = ""
     url: str = ""
     preview: str = ""
     access_issue: str = ""
+    oa_evidence: str = ""
 
     def to_json(self, indent: int = 2) -> str:
         """Serialize to JSON string."""

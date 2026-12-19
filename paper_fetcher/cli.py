@@ -1,5 +1,7 @@
 """CLI interface for paper-fetcher."""
 
+from dataclasses import asdict
+import json
 import logging
 import os
 import sys
@@ -21,11 +23,13 @@ from rich.table import Table
 
 from .config import Config
 from .fetcher import PaperFetcher
+from .institutions import nju
+from .local_pdf import forget_import, import_pdf
 from .sources import arxiv, semantic_scholar
 
 app = typer.Typer(
     name="paper-fetcher",
-    help="Fetch academic papers via HKU EZproxy, Open Access, or arXiv.",
+    help="Fetch academic papers, check local NJU PDFs, or use HKU EZproxy.",
     no_args_is_help=True,
 )
 console = Console()
@@ -58,6 +62,9 @@ def login(
     """Initialize or refresh EZproxy session."""
     _setup_logging(verbose)
     config = Config.load()
+    if config.institution == "nju":
+        typer.echo("NJU uses manual CARSI or VPN access. " + nju.CARSI_URL, err=True)
+        raise typer.Exit(1)
     fetcher = PaperFetcher(config)
 
     console.print("[bold]Checking EZproxy session...[/bold]")
@@ -66,6 +73,42 @@ def login(
     else:
         console.print("[red]Failed to authenticate with EZproxy.[/red]")
         raise typer.Exit(1)
+
+
+@app.command("nju-import")
+def nju_import(
+    path: Path = typer.Argument(..., help="Single PDF you obtained manually."),
+    doi: str = typer.Option(..., "--doi", help="Expected article DOI."),
+    allow_mcp: bool = typer.Option(False, "--allow-mcp", help="Store text for MCP only if the license permits."),
+    confirm_doi: bool = typer.Option(False, "--confirm-doi", help="Manually verified a missing DOI."),
+    text: bool = typer.Option(False, "--text", help="Print labeled pages locally to stdout."),
+):
+    """Verify one PDF offline. No text is stored by default."""
+    try:
+        paper = import_pdf(path, doi, nju.imports_dir(),
+                           allow_mcp=allow_mcp, confirm_doi=confirm_doi)
+    except (ValueError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
+    if text:
+        typer.echo(paper.full_text)
+    else:
+        typer.echo(f"Verified {paper.doi} ({len(paper.full_text)} characters).")
+        if allow_mcp:
+            typer.echo("NJU MCP can now read this text. Use nju-forget to revoke it.")
+        else:
+            typer.echo("Local check only. No MCP permissions changed.")
+
+
+@app.command("nju-forget")
+def nju_forget(doi: str = typer.Argument(..., help="DOI of the approved text to remove.")):
+    """Revoke an NJU text import. Preserve the original PDF."""
+    try:
+        removed = forget_import(doi, nju.imports_dir())
+    except (ValueError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
+    typer.echo("Removed the approved text." if removed else "No matching approved text.")
 
 
 @app.command()
@@ -99,6 +142,15 @@ def fetch(
                 console.print(f"[dim]PDF saved to: {paper.pdf_path}[/dim]")
             console.print(f"[dim]Source: {paper.source}[/dim]")
 
+        if config.institution == "nju":
+            access = nju.handoff(paper)
+            if format == "json" and not text_only:
+                data = asdict(paper)
+                data.update(access_mode="nju", manual_access=access)
+                typer.echo(json.dumps(data, indent=2, ensure_ascii=False))
+                return
+            if access:
+                typer.echo(nju.describe(access))
         if text_only or format == "text":
             typer.echo(paper.to_text())
         elif format == "markdown":

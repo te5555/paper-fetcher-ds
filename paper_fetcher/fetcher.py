@@ -15,17 +15,15 @@ from bs4 import BeautifulSoup, SoupStrainer
 from .auth import EZProxyAuth
 from .config import Config
 from .extractors import html_extractor, pdf_extractor
-from .models import Paper
+from .institutions import nju
+from .local_pdf import load_import
+from .models import DOI_PATTERN, MIN_FULLTEXT_LEN, Paper
 from .sources import arxiv, public, unpaywall
 
 logger = logging.getLogger(__name__)
 
-DOI_PATTERN = re.compile(r"^10\.\d{4,9}/[^\s]+$")
 DOI_HOSTS = {"doi.org", "dx.doi.org"}
 EZPROXY_DOMAIN = "eproxy.lib.hku.hk"
-
-# Minimum full_text length to consider a fetch "successful"
-MIN_FULLTEXT_LEN = 1000
 
 
 def _different_doi(text: str, expected: str) -> bool:
@@ -94,6 +92,8 @@ class PaperFetcher:
 
     @property
     def auth(self) -> EZProxyAuth:
+        if self.config.institution == "nju":
+            raise RuntimeError("NJU access uses manual CARSI or VPN only.")
         if self._auth is None:
             self._auth = EZProxyAuth(self.config)
         return self._auth
@@ -112,12 +112,21 @@ class PaperFetcher:
             self._auth.session_expired = False
 
         doi = self._parse_doi(identifier)
+        if doi and self.config.institution == "nju":
+            # User-approved imports are separate from cache and rechecked on
+            # every call. Revocation must take effect even for a running MCP.
+            imported = load_import(doi, nju.imports_dir())
+            if imported:
+                return imported
 
         # Check cache — only return if the cached result has real full text
         if use_cache and doi:
             cached = self._load_cache(doi)
             if cached and self.config.open_access_only and cached.source not in {"open_access", "arxiv"}:
                 cached = None
+            if cached and self.config.institution == "nju" and cached.source != "arxiv":
+                if cached.oa_evidence not in ("crossref", "unpaywall"):
+                    cached = None
             if cached and _has_full_text(cached):
                 logger.info("Loaded from cache (good full text): %s", doi)
                 return cached
@@ -144,6 +153,12 @@ class PaperFetcher:
     def _fetch_article(self, identifier: str, doi: str | None) -> Paper:
         url = self._parse_url(identifier)
         paper = Paper(doi=doi or "", url=url or "")
+        if self.config.institution == "nju":
+            # No arbitrary URL fetches, even when a campus IP grants access.
+            paper.url = ""
+            if not doi:
+                paper.access_issue = "doi_required" if url else "invalid_identifier"
+                return paper
 
         if doi or self.config.try_public_article:
             self._try_open_access(paper)
@@ -182,9 +197,13 @@ class PaperFetcher:
         """Check declared OA locations, then public article links when enabled."""
         urls = []
         if paper.doi:
-            oa = unpaywall.check_oa(paper.doi, email=self.config.email)
+            if self.config.institution == "nju":
+                oa = nju.lookup(paper, self.config.email)
+            else:
+                oa = unpaywall.check_oa(paper.doi, email=self.config.email)
             paper.title, paper.authors = oa.title, oa.authors or []
             paper.journal, paper.year = oa.journal, oa.year
+            paper.abstract = oa.abstract
             if oa.is_oa:
                 for url in (oa.pdf_url, oa.html_url):
                     if not url:
@@ -214,7 +233,10 @@ class PaperFetcher:
             seen.add(url)
             self._rate_limit()
             try:
-                doc = public.download(url, proxy)
+                if self.config.institution == "nju":
+                    doc = public.download(url, proxy, blocked_domains=nju.BLOCKED_DOMAINS)
+                else:
+                    doc = public.download(url, proxy)
             except public.AccessError as exc:
                 paper.access_issue = str(exc)
                 if paper.access_issue == "rate_limited":
@@ -443,6 +465,9 @@ class PaperFetcher:
             pdf_url = meta_pdf["content"]
             logger.info("Found PDF URL in <meta citation_pdf_url>: %s", pdf_url)
             return urljoin(base_url, pdf_url)
+        if self.config.institution == "nju":
+            # No guessing publisher endpoints or following unrelated PDF anchors.
+            return None
 
         # Strategy 2: Common <a> tag patterns
         for section in soup.select(
@@ -573,8 +598,9 @@ class PaperFetcher:
             doi = unquote(parsed.path.lstrip("/"))
             return doi if DOI_PATTERN.fullmatch(doi) else None
 
-        # Try to extract DOI from URL path
-        doi_match = re.search(r"(10\.\d{4,9}/[^\s&?#]+)", identifier)
+        # A login redirect or token in a query is not an article identifier.
+        path = unquote(parsed.path) if parsed.hostname else identifier
+        doi_match = re.search(r"(10\.\d{4,9}/[^\s&?#]+)", path)
         if doi_match:
             return doi_match.group(1)
 

@@ -14,7 +14,8 @@ async def test():
         env={
             k: os.environ[k]
             for k in ("PAPER_FETCHER_HOME", "PAPER_FETCHER_DSH",
-                      "PAPER_FETCHER_CODEX", "PAPER_FETCHER_OPEN_ACCESS_ONLY")
+                      "PAPER_FETCHER_CODEX", "PAPER_FETCHER_OPEN_ACCESS_ONLY",
+                      "PAPER_FETCHER_INSTITUTION")
             if k in os.environ
         },
     )
@@ -32,6 +33,10 @@ async def test():
             ):
                 if arg not in tools.get(key, {}).get("required", []):
                     raise RuntimeError(f"Invalid tool signature: {key}({arg})")
+            if os.environ.get("PAPER_FETCHER_INSTITUTION") == "nju":
+                required = tools.get("read_imported_page", {}).get("required", [])
+                if not {"doi", "page"}.issubset(required):
+                    raise RuntimeError("Missing NJU tool read_imported_page(doi, page)")
             print(
                 info.serverInfo.name,
                 info.protocolVersion,

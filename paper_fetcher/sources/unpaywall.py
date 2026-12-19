@@ -2,6 +2,7 @@
 
 import logging
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import requests
 
@@ -22,6 +23,7 @@ class OAResult:
     authors: list[str] | None = None
     journal: str = ""
     year: int | None = None
+    abstract: str = ""
 
 
 def check_oa(doi: str, email: str = "paper-fetcher@example.com") -> OAResult:
@@ -36,7 +38,7 @@ def check_oa(doi: str, email: str = "paper-fetcher@example.com") -> OAResult:
     """
     if not email:
         return OAResult()
-    url = f"{UNPAYWALL_API}/{doi}"
+    url = f"{UNPAYWALL_API}/{quote(doi, safe='/')}"
     try:
         resp = requests.get(url, params={"email": email}, timeout=10)
         if resp.status_code == 404:
@@ -46,6 +48,9 @@ def check_oa(doi: str, email: str = "paper-fetcher@example.com") -> OAResult:
         data = resp.json()
     except requests.RequestException as e:
         logger.warning("Unpaywall API request failed for %s: %s", doi, e)
+        return OAResult()
+
+    if not isinstance(data, dict) or (data.get("is_oa") and str(data.get("doi")).casefold() != doi.casefold()):
         return OAResult()
 
     result = OAResult(

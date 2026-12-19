@@ -20,7 +20,7 @@ class AccessError(Exception):
     """A stable reason for the caller, without disclosing response bodies."""
 
 
-def _check_url(url: str, proxy_host: str) -> None:
+def _check_url(url: str, proxy_host: str, blocked_domains: tuple[str, ...] = ()) -> None:
     try:
         parsed = urlsplit(url)
         host = (parsed.hostname or "").rstrip(".")
@@ -28,7 +28,7 @@ def _check_url(url: str, proxy_host: str) -> None:
         if (parsed.scheme not in {"http", "https"} or not host or parsed.username is not None
                 or port not in (80, 443) or "\\" in parsed.netloc):
             raise AccessError("blocked_url")
-        for proxy in (proxy_host, "eproxy.lib.hku.hk"):
+        for proxy in (proxy_host, "eproxy.lib.hku.hk", *blocked_domains):
             if proxy and (host == proxy or host.endswith("." + proxy)):
                 raise AccessError("blocked_url")
         addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -38,27 +38,27 @@ def _check_url(url: str, proxy_host: str) -> None:
         raise AccessError("blocked_url") from exc
 
 
-def download(url: str, proxy_host: str) -> Document:
+def download(url: str, proxy_host: str, *, blocked_domains: tuple[str, ...] = ()) -> Document:
     """Retry one interrupted public transfer, never an HTTP refusal or TLS error."""
     try:
         try:
-            return _download(url, proxy_host)
+            return _download(url, proxy_host, blocked_domains)
         except requests.exceptions.SSLError:
             raise
         except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
             time.sleep(2)
-            return _download(url, proxy_host)
+            return _download(url, proxy_host, blocked_domains)
     except (OSError, requests.RequestException, LookupError, ValueError) as exc:
         raise AccessError("network_error") from exc
 
 
-def _download(url: str, proxy_host: str) -> Document:
+def _download(url: str, proxy_host: str, blocked_domains: tuple[str, ...]) -> Document:
     """Check each redirect and limit decompressed response size."""
     with requests.Session() as session:
         session.trust_env = False
         session.headers["User-Agent"] = "paper-fetcher/0.1"
         for _ in range(6):
-            _check_url(url, proxy_host)
+            _check_url(url, proxy_host, blocked_domains)
             with session.get(url, stream=True, timeout=(8, 25), allow_redirects=False) as resp:
                 if resp.is_redirect:
                     url = urljoin(resp.url, resp.headers["Location"])
