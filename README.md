@@ -1,5 +1,40 @@
 # paper-fetcher
 
+## Codex · 无账号快速开始
+
+需要 Git 和 Python 3.10 以上版本（推荐 3.12）。在准备存放项目的目录中运行以下命令。
+
+```bash
+git clone --single-branch --branch codex/deepseek-harness https://github.com/te5555/paper-fetcher-ds.git
+cd paper-fetcher-ds
+python3 -I scripts/setup_codex.py --install
+```
+
+Windows 可将 `python3` 换成 `py -3`。脚本在当前仓库创建 `.venv`，安装依赖并通过真实的 MCP stdio 连接检查三个工具。检查成功后，才将 `hkupapers` 注册到项目的 `.codex/config.toml`。无需 HKU 账号、Chrome 或 Unpaywall 邮箱。
+
+在 Codex 中打开这个仓库，确认信任项目后重新打开会话。可在项目目录运行 `codex mcp get hkupapers` 查看配置，也可在 Codex CLI 中用 `/mcp` 检查工具。配置仅对这个项目生效，参见 [Codex MCP 配置说明](https://developers.openai.com/codex/mcp/)。
+
+试着把这段话发给 Codex。
+
+> 使用 hkupapers 的 get_paper_metadata（source="crossref"）核对 DOI 10.3390/ma12213565，再用 fetch_paper（format="json"）获取论文。先报告 status、source 和 access_issue。只有拿到全文并找到原文依据时，才根据表 5 和表 6 比较混凝土强度，标明试验条件、单位和表号。无法核对的数值请留空。
+
+- 默认只尝试公开来源，包括 DOI 跳转后的文章网页、公开 PDF 和 arXiv。提供邮箱后还会查询 Unpaywall。公开模式不启动 HKU 登录，不复用标记为机构来源的全文缓存。公开可访问并不代表拥有再分发许可。
+- `search_papers` 用于发现候选文献，`get_paper_metadata` 用于核对文献信息。两者都支持 `source="crossref"`。全文需逐篇调用 `fetch_paper`。
+- `full_text` 表示正文通过启发式检查，仍需核对原文、版本和单位。PDF 表格可能丢失行列关系。`preview`、`metadata_only` 和 `unavailable` 均不能作为已读全文的证据。遇到 `doi_mismatch` 时请核对目标文献。
+- 每位使用者都应运行安装脚本生成自己的本机路径。项目配置和虚拟环境已被 Git 忽略。Codex 使用本机的 `~/.hku-paper-codex/data` 保存设置、缓存和下载文件。请勿共享个人目录或登录信息。
+
+### 将来有 HKU 权限时
+
+只有在本人有权访问且资源许可允许相关用途时，才在项目根目录运行以下命令。使用 Chrome 在学校页面自行完成认证。不要把密码、验证码或 Cookie 发给 Agent。
+
+```bash
+python3 -I scripts/setup_codex.py --enable-hku --login
+```
+
+登录成功后重新打开 Codex 会话。Codex 仍会优先检查公开来源。会话过期时可重复上述命令。要切回仅公开来源，运行 `python3 -I scripts/setup_codex.py` 后重开会话。这不会删除本机已保存的数据。
+
+HKU 登录与会话过期流程已用模拟响应测试，尚未用真实账号验证。实际可用性取决于学校订阅、出版商页面和许可条款。请遵守 [HKU Libraries 使用规定](https://www.lib.hku.hk/general/warning.html)，避免系统性下载，在将订阅正文交给模型前确认许可。
+
 ## DeepSeek Harness · HKU
 
 [中文安装指南](deepseek_harness/README.md) · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
@@ -17,17 +52,17 @@ Use the printed instructions to register the bundle in your local Harness profil
 
 ## Overview
 
-An MCP server and CLI tool for fetching academic paper full texts. Designed to work as a [Claude Code](https://docs.anthropic.com/en/docs/claude-code) MCP tool, enabling AI-assisted literature review and research workflows.
+An MCP server and CLI tool for fetching academic paper full texts. Use it with Codex, DeepSeek Harness, [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or another stdio MCP host.
 
 ## How It Works
 
-For a DOI, paper-fetcher checks the local cache, queries Unpaywall if an email is configured, then tries the publisher through EZproxy. An arXiv ID or arXiv article link goes directly to arXiv and preserves the requested version. A publisher link without a DOI uses EZproxy.
+For a DOI, paper-fetcher checks the local cache and queries Unpaywall if an email is configured. Codex also tries the public DOI landing page or supplied article URL, including links to a paper PDF. Its default mode never attempts institutional access. When enabled, EZproxy is a fallback. The standalone CLI and DeepSeek Harness retain their existing institutional fallback unless `PAPER_FETCHER_OPEN_ACCESS_ONLY=1` is set. An arXiv ID or arXiv article link goes directly to arXiv and preserves the requested version.
 
 If full text is unavailable, the result retains any metadata, abstract or preview already found. To look up additional metadata, call `get_paper_metadata` with your chosen provider.
 
 ## Features
 
-- **MCP Server** - Integrate directly with Claude Code for AI-powered research
+- **MCP Server** - Integrate with Codex, DeepSeek Harness and Claude Code for AI-powered research
 - **Multi-source search** - Search via Semantic Scholar or select Crossref in MCP
 - **Full-text extraction** - Extract text from HTML and PDF sources
 - **Publisher adapters** - Optimized extraction for Nature, ACS, Elsevier, Wiley, and more
@@ -39,7 +74,7 @@ If full text is unavailable, the result retains any metadata, abstract or previe
 
 ```bash
 # Clone the repository
-git clone https://github.com/te5555/paper-fetcher-ds.git
+git clone --branch codex/deepseek-harness https://github.com/te5555/paper-fetcher-ds.git
 cd paper-fetcher-ds
 
 # Install in development mode
@@ -124,7 +159,7 @@ paper-fetcher config-cmd --output-dir ./my-papers
 
 ## Configuration
 
-Configuration is stored at `~/.paper-fetcher/config.json` and includes:
+By default, the standalone CLI configuration is stored at `~/.paper-fetcher/config.json` and includes:
 
 | Field | Description | Default |
 |-------|-------------|---------|
@@ -139,7 +174,7 @@ To use with a different institution's EZproxy, edit `~/.paper-fetcher/config.jso
 
 ```json
 {
-  "proxy_base": "http://your-institution-proxy.edu/login?url=",
+  "proxy_base": "https://your-institution-proxy.edu/login?url=",
   "email": "your@email.com"
 }
 ```
@@ -156,7 +191,7 @@ When used as an MCP server, paper-fetcher exposes three tools:
 
 Both metadata tools accept `source="crossref"` and show the publication type when supplied. Changes to the saved email take effect on the next fetch.
 
-With `format="json"`, `fetch_paper` returns the paper fields plus `status`, `login_required` and `message`, even when login is required. The four possible statuses are `full_text`, `preview`, `metadata_only` and `unavailable`. The full-text check uses page structure and a minimum of 1,000 characters of body text. Short articles can be classified as previews, and pages without structural markers can still require manual verification.
+With `format="json"`, `fetch_paper` returns the paper fields plus `status`, `access_mode`, `access_issue`, `login_required` and `message`, even when login is required. The four possible statuses are `full_text`, `preview`, `metadata_only` and `unavailable`. The full-text check uses page structure and a minimum of 1,000 characters of body text. Short articles can be classified as previews, and pages without structural markers can still require manual verification.
 
 ## Project Structure
 
@@ -171,6 +206,7 @@ paper-fetcher/
 │   ├── models.py              # Paper data model
 │   ├── sources/
 │   │   ├── semantic_scholar.py
+│   │   ├── public.py
 │   │   ├── unpaywall.py
 │   │   └── arxiv.py
 │   └── extractors/
@@ -182,6 +218,7 @@ paper-fetcher/
 │           ├── elsevier.py
 │           ├── wiley.py
 │           └── generic.py
+├── scripts/setup_codex.py    # Project-local Codex setup
 ├── tests/
 ├── pyproject.toml
 ├── LICENSE
@@ -201,7 +238,7 @@ paper-fetcher/
 
 ## 中文简介
 
-**paper-fetcher** 是一个学术论文全文获取工具，可作为 Claude Code 的 MCP Server 使用，让 AI 直接帮你搜索和获取论文全文。
+**paper-fetcher** 是一个学术论文全文获取工具，可作为 Codex、DeepSeek Harness 和 Claude Code 的 MCP Server 使用，让 AI 直接帮你搜索和获取论文全文。
 
 ### 核心特性
 
@@ -211,7 +248,7 @@ paper-fetcher/
 - **本地缓存**: 已获取的论文自动缓存，避免重复请求
 - **命令行工具**: 支持单篇获取、批量获取、搜索等操作
 
-### 快速开始
+### Claude Code 快速开始
 
 ```bash
 # 安装
@@ -238,6 +275,6 @@ paper-fetcher login
 
 ```json
 {
-  "proxy_base": "http://your-proxy.university.edu/login?url="
+  "proxy_base": "https://your-proxy.university.edu/login?url="
 }
 ```

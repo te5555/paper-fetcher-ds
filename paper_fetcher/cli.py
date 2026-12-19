@@ -81,7 +81,7 @@ def fetch(
     _setup_logging(verbose)
     config = Config.load()
     interactive = sys.stdin.isatty()
-    if interactive and not arxiv.extract_arxiv_id(identifier):
+    if interactive and not config.open_access_only and not arxiv.extract_arxiv_id(identifier):
         with redirect_stdout(sys.stderr):
             _ensure_email(config)
     if output:

@@ -115,3 +115,64 @@ class HtmlExtractionTests(unittest.TestCase):
         self.assertEqual(result["title"], "Example Study")
         self.assertFalse(result["full_text"])
         self.assertFalse(result["preview"])
+
+    def test_access_and_challenge_pages_are_not_paper_previews(self):
+        instructions = "Please contact the site administrator for assistance. " * 30
+        for heading in ("Access denied", "Verify you are human", "Institutional login"):
+            with self.subTest(heading=heading):
+                html = f"<main><h1>{heading}</h1><div>{instructions}</div></main>"
+                result = html_extractor.extract(html)
+                self.assertFalse(result["full_text"])
+                self.assertFalse(result["preview"])
+
+    def test_preview_notice_without_a_preview_class(self):
+        fragment = ("We recruited participants from the community. " * 40).strip()
+        for notice in (
+            "<h2>Article preview</h2>",
+            "<p>This is a preview of subscription content.</p>",
+            "<p>This is a preview of subscription content, log in to check access.</p>",
+        ):
+            with self.subTest(notice=notice):
+                html = f"<article>{notice}<p>{fragment}</p></article>"
+                result = html_extractor.extract(html)
+                self.assertFalse(result["full_text"])
+                self.assertIn(fragment, result["preview"])
+
+    def test_unwrapped_abstract_and_contents_are_not_a_body(self):
+        abstract = ("We found a small but significant effect. " * 35).strip()
+        items = "".join(f"<li><a href='#{i}'>Chapter {i}: Results</a></li>" for i in range(80))
+        html = f"""<article><h2>Abstract</h2><p>{abstract}</p>
+            <h2>Table of contents</h2><ol>{items}</ol></article>"""
+        result = html_extractor.extract(html)
+        self.assertEqual(result["abstract"], abstract)
+        self.assertFalse(result["full_text"])
+
+    def test_full_article_after_abstract_and_contents_survives(self):
+        body = ("We asked subjects to respond to the phrase 'Verify you are human'. " * 25).strip()
+        html = f"""<article><h2>Abstract</h2><p>Summary.</p>
+            <div class="toc"><a href="#methods">Methods link</a></div>
+            <h2 id="methods">Methods</h2><p>{body}</p></article>"""
+        result = html_extractor.extract(html)
+        self.assertIn(body, result["full_text"])
+        self.assertNotIn("Methods link", result["full_text"])
+        self.assertEqual(result["abstract"], "Summary.")
+
+    def test_body_after_a_list_or_a_new_heading_is_retained(self):
+        body = ("We evaluated the method with an independent cohort. " * 25).strip()
+        for prefix in (
+            "<h2>Table of contents</h2><ul><li>Results</li></ul>",
+            "<h2>Abstract</h2><p>Summary.</p><h2>Results</h2>",
+        ):
+            with self.subTest(prefix=prefix):
+                html = f"<article><section>{prefix}<p>{body}</p></section></article>"
+                self.assertIn(body, html_extractor.extract(html)["full_text"])
+
+    def test_long_unlabelled_landing_page_is_not_a_complete_article(self):
+        promotion = "Browse related studies and subscription options. " * 35
+        html = f"<main><div>{promotion}</div></main>"
+        self.assertFalse(html_extractor.extract(html)["full_text"])
+
+    def test_research_headings_are_evidence_without_a_named_article_container(self):
+        methods = ("We repeated the experiment using new instruments. " * 30).strip()
+        html = f"<main><h2>Methods</h2><p>{methods}</p><h2>Results</h2><p>Consistent.</p></main>"
+        self.assertIn(methods, html_extractor.extract(html)["full_text"])

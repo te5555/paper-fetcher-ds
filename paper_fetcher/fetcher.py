@@ -10,12 +10,13 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit, urlunparse
 
 import requests
+from bs4 import BeautifulSoup, SoupStrainer
 
 from .auth import EZProxyAuth
 from .config import Config
 from .extractors import html_extractor, pdf_extractor
 from .models import Paper
-from .sources import arxiv, unpaywall
+from .sources import arxiv, public, unpaywall
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,31 @@ EZPROXY_DOMAIN = "eproxy.lib.hku.hk"
 
 # Minimum full_text length to consider a fetch "successful"
 MIN_FULLTEXT_LEN = 1000
+
+
+def _different_doi(text: str, expected: str) -> bool:
+    """Compare an explicit DOI label near the top, ignoring citations in the body."""
+    header = re.split(r"(?im)^\s*(?:abstract|introduction|references)\b", text[:1800])[0]
+    match = re.search(r"(?im)^\s*(?:doi\s*:\s*|https?://(?:dx\.)?doi\.org/)(10\.\d{4,9}/\S+)", header)
+    if not match:
+        return False
+    found = unquote(match.group(1)).rstrip(".,;").casefold()
+    return found != expected.rstrip(".,;").casefold()
+
+
+def _wrong_article(html: str, paper: Paper) -> bool:
+    """Check the publisher's article identifier before following links or using text."""
+    if not paper.doi or "citation_doi" not in html.lower():
+        return False
+    tags = BeautifulSoup(html, "lxml", parse_only=SoupStrainer("meta"))
+    for meta in tags.find_all("meta", attrs={"name": re.compile("^citation_doi$", re.I)}):
+        value = unquote(meta.get("content", "")).strip()
+        if DOI_PATTERN.fullmatch(value):
+            value = "doi: " + value
+        if _different_doi(value, paper.doi):
+            paper.access_issue = "doi_mismatch"
+            return True
+    return False
 
 
 def _has_full_text(paper: Paper) -> bool:
@@ -90,6 +116,8 @@ class PaperFetcher:
         # Check cache — only return if the cached result has real full text
         if use_cache and doi:
             cached = self._load_cache(doi)
+            if cached and self.config.open_access_only and cached.source not in {"open_access", "arxiv"}:
+                cached = None
             if cached and _has_full_text(cached):
                 logger.info("Loaded from cache (good full text): %s", doi)
                 return cached
@@ -104,6 +132,7 @@ class PaperFetcher:
 
         if _has_full_text(paper):
             paper.preview = ""
+            paper.access_issue = ""
             self._save_cache(paper)
         elif paper.full_text:
             # Keep partial text visible without reporting a successful fetch.
@@ -116,14 +145,12 @@ class PaperFetcher:
         url = self._parse_url(identifier)
         paper = Paper(doi=doi or "", url=url or "")
 
-        # Step 1: Try Open Access sources first (if we have a DOI)
-        if doi:
-            oa_paper = self._try_open_access(doi)
-            if oa_paper and _has_full_text(oa_paper):
-                return oa_paper
-            # Even if OA didn't get full text, preserve metadata
-            if oa_paper:
-                paper = oa_paper
+        if doi or self.config.try_public_article:
+            self._try_open_access(paper)
+            if self.config.open_access_only and not _has_full_text(paper) and not paper.access_issue:
+                paper.access_issue = "no_public_full_text"
+            if self.config.open_access_only or _has_full_text(paper):
+                return paper
 
         # Step 2: Resolve DOI to URL if needed
         if doi and not url:
@@ -151,106 +178,81 @@ class PaperFetcher:
         self._rate_limit()
         return self._fetch_via_ezproxy(url, paper)
 
-    def _try_open_access(self, doi: str) -> Paper | None:
-        """Try to fetch paper from Open Access sources.
+    def _try_open_access(self, paper: Paper) -> None:
+        """Check declared OA locations, then public article links when enabled."""
+        urls = []
+        if paper.doi:
+            oa = unpaywall.check_oa(paper.doi, email=self.config.email)
+            paper.title, paper.authors = oa.title, oa.authors or []
+            paper.journal, paper.year = oa.journal, oa.year
+            if oa.is_oa:
+                for url in (oa.pdf_url, oa.html_url):
+                    if not url:
+                        continue
+                    arxiv_id = arxiv.extract_arxiv_id(url)
+                    if arxiv_id:
+                        self._fetch_arxiv(arxiv_id, paper)
+                        return
+                    urls.append(url)
 
-        Priority: arXiv PDF > OA PDF > OA HTML.
-        If HTML extraction is too short, attempt PDF fallback from HTML page.
-        """
-        logger.info("Checking Unpaywall for OA version of %s...", doi)
-        oa = unpaywall.check_oa(doi, email=self.config.email)
+        if self.config.try_public_article:
+            if paper.url:
+                urls.append(paper.url)
+            elif paper.doi:
+                urls.append("https://doi.org/" + quote(paper.doi, safe="/:;()"))
+            else:
+                paper.access_issue = "invalid_identifier"
+                return
 
-        paper = Paper(
-            doi=doi,
-            title=oa.title,
-            authors=oa.authors or [],
-            journal=oa.journal,
-            year=oa.year,
-        )
-
-        if not oa.is_oa:
-            logger.info("No OA version found for %s.", doi)
-            return paper
-
-        # Check if it's an arXiv paper
-        arxiv_id = None
-        if oa.source == "arxiv" or "arxiv" in (oa.pdf_url or "").lower():
-            arxiv_id = arxiv.extract_arxiv_id(oa.pdf_url or oa.html_url or "")
-
-        if arxiv_id:
-            return self._fetch_arxiv(arxiv_id, paper)
-
-        # Try direct OA PDF download FIRST (always prefer PDF over HTML)
-        if oa.pdf_url:
-            logger.info("Downloading OA PDF: %s", oa.pdf_url)
-            paper.source = "open_access"
+        proxy = urlsplit(self.config.proxy_base).hostname or ""
+        seen = set()
+        pdf_links = set()
+        while urls:
+            url = urls.pop(0)
+            if url in seen:
+                continue
+            seen.add(url)
             self._rate_limit()
             try:
-                resp = requests.get(oa.pdf_url, timeout=60, stream=True)
-                resp.raise_for_status()
-                ct = resp.headers.get("content-type", "").lower()
-                if "pdf" in ct:
-                    pdf_bytes = resp.content
-                    paper.full_text = pdf_extractor.extract_from_bytes(pdf_bytes)
-                    paper.figures = pdf_extractor.extract_figures_from_text(
-                        paper.full_text
-                    ) if hasattr(pdf_extractor, 'extract_figures_from_text') else []
-                    # Save PDF
-                    pdf_path = self._save_pdf(doi, pdf_bytes)
-                    paper.pdf_path = str(pdf_path) if pdf_path else ""
-                    if _has_full_text(paper):
-                        return paper
-                    else:
-                        logger.warning(
-                            "OA PDF text too short (%d chars), continuing...",
-                            len(paper.full_text or ""),
-                        )
-                else:
-                    logger.warning("OA PDF URL returned non-PDF content-type: %s", ct)
-            except requests.RequestException as e:
-                logger.warning("Failed to download OA PDF: %s", e)
+                doc = public.download(url, proxy)
+            except public.AccessError as exc:
+                paper.access_issue = str(exc)
+                if paper.access_issue == "rate_limited":
+                    break
+                continue
 
-        # Try OA HTML (but don't return immediately — check quality first)
-        if oa.html_url:
-            logger.info("Fetching OA HTML: %s", oa.html_url)
+            seen.add(doc.url)
+            if doc.html and _wrong_article(doc.html, paper):
+                continue
+            paper.url = doc.url
             paper.source = "open_access"
-            self._rate_limit()
-            try:
-                resp = requests.get(oa.html_url, timeout=30)
-                resp.raise_for_status()
-                extracted = html_extractor.extract(resp.text, oa.html_url)
-                self._apply_extracted(paper, extracted)
+            if doc.pdf:
+                self._accept_pdf(paper, doc.pdf, doc.url)
+            elif doc.html and url not in pdf_links:
+                self._apply_extracted(paper, html_extractor.extract(doc.html, doc.url))
+                if not _has_full_text(paper):
+                    link = self._find_pdf_link(doc.html, doc.url)
+                    if link and link not in seen:
+                        pdf_links.add(link)
+                        urls.insert(0, link)
+            if _has_full_text(paper):
+                return
 
-                # If HTML extraction got enough text, return
-                if _has_full_text(paper):
-                    return paper
-
-                # HTML extraction was too short — try to find PDF link in the page
-                logger.info(
-                    "OA HTML extraction too short (%d chars), looking for PDF link...",
-                    len(paper.full_text or ""),
-                )
-                pdf_url = self._find_pdf_link(resp.text, resp.url)
-                if pdf_url:
-                    logger.info("Found PDF link in OA HTML page: %s", pdf_url)
-                    self._rate_limit()
-                    try:
-                        pdf_resp = requests.get(pdf_url, timeout=60)
-                        pdf_resp.raise_for_status()
-                        if "pdf" in pdf_resp.headers.get("content-type", "").lower():
-                            pdf_bytes = pdf_resp.content
-                            paper.full_text = pdf_extractor.extract_from_bytes(pdf_bytes)
-                            pdf_path = self._save_pdf(doi, pdf_bytes)
-                            paper.pdf_path = str(pdf_path) if pdf_path else ""
-                            if _has_full_text(paper):
-                                return paper
-                    except requests.RequestException as e:
-                        logger.warning("Failed to download PDF from HTML link: %s", e)
-
-            except requests.RequestException as e:
-                logger.warning("Failed to fetch OA HTML: %s", e)
-
-        return paper
+    def _accept_pdf(self, paper: Paper, data: bytes, url: str) -> bool:
+        """Reject mismatched files before saving or exposing their content."""
+        text = pdf_extractor.extract_from_bytes(data)
+        if not text:
+            paper.access_issue = "unreadable_pdf"
+            return False
+        if paper.doi and _different_doi(text, paper.doi):
+            paper.access_issue = "doi_mismatch"
+            return False
+        path = self._save_pdf(paper.doi, data, url=url)
+        paper.pdf_path = str(path) if path else ""
+        if not _has_full_text(paper):
+            paper.full_text = text
+            paper.figures = pdf_extractor.extract_figures_from_text(text)
+        return True
 
     def _fetch_arxiv(self, arxiv_id: str, paper: Paper) -> Paper:
         """Fetch paper from arXiv."""
@@ -340,19 +342,9 @@ class PaperFetcher:
                     ct = resp.headers.get("content-type", "").lower()
 
             if "pdf" in ct and len(resp.content) > 10000:
-                pdf_bytes = resp.content
-                paper.full_text = pdf_extractor.extract_from_bytes(pdf_bytes)
-                paper.figures = pdf_extractor.extract_figures_from_text(
-                    paper.full_text
-                ) if hasattr(pdf_extractor, 'extract_figures_from_text') else []
-                pdf_path = self._save_pdf(doi, pdf_bytes)
-                paper.pdf_path = str(pdf_path) if pdf_path else ""
-                paper.source = "ezproxy"
-                logger.info(
-                    "Publisher PDF downloaded successfully (%d bytes, %d chars text)",
-                    len(pdf_bytes), len(paper.full_text or ""),
-                )
-                return paper
+                if self._accept_pdf(paper, resp.content, url=resolved_url):
+                    paper.source = "ezproxy"
+                    return paper
             else:
                 logger.info(
                     "Publisher PDF URL returned non-PDF or too small (ct=%s, size=%d)",
@@ -383,15 +375,14 @@ class PaperFetcher:
 
         # If response is PDF directly
         if "pdf" in content_type:
-            pdf_bytes = resp.content
-            paper.full_text = pdf_extractor.extract_from_bytes(pdf_bytes)
-            pdf_path = self._save_pdf(paper.doi, pdf_bytes, url=url)
-            paper.pdf_path = str(pdf_path) if pdf_path else ""
+            self._accept_pdf(paper, resp.content, url)
             return paper
 
         # HTML response - extract content
         # Use the un-proxied URL so publisher adapters/heuristics match
         real_url = self._unproxy_url(resp.url)
+        if _wrong_article(resp.text, paper):
+            return paper
         extracted = html_extractor.extract(resp.text, real_url)
         self._apply_extracted(paper, extracted)
 
@@ -404,7 +395,7 @@ class PaperFetcher:
         if self._needs_js_render(real_url) and len(paper.full_text or "") < 6000:
             logger.info("JS-gated host (%s): rendering with headless browser...", real_url)
             rendered = self.auth.fetch_rendered(real_url)
-            if rendered:
+            if rendered and not _wrong_article(rendered, paper):
                 extracted = html_extractor.extract(rendered, real_url)
                 if len(extracted.get("full_text") or "") > len(paper.full_text or ""):
                     self._apply_extracted(paper, extracted)
@@ -423,14 +414,7 @@ class PaperFetcher:
                 pdf_resp.raise_for_status()
                 ct = pdf_resp.headers.get("content-type", "").lower()
                 if "pdf" in ct and len(pdf_resp.content) > 10000:
-                    pdf_bytes = pdf_resp.content
-                    pdf_path = self._save_pdf(paper.doi, pdf_bytes, url=url)
-                    paper.pdf_path = str(pdf_path) if pdf_path else ""
-                    # If HTML extraction was poor, use PDF text
-                    if not _has_full_text(paper):
-                        paper.full_text = pdf_extractor.extract_from_bytes(pdf_bytes)
-                        logger.info("Replaced HTML text with PDF text (%d chars)",
-                                    len(paper.full_text or ""))
+                    self._accept_pdf(paper, pdf_resp.content, url)
             except requests.RequestException as e:
                 logger.warning("Failed to download PDF: %s", e)
 
@@ -447,15 +431,7 @@ class PaperFetcher:
         paper.references = extracted.get("references", [])
 
     def _find_pdf_link(self, html: str, base_url: str) -> str | None:
-        """Find a PDF download link in an HTML page.
-
-        Tries multiple strategies:
-        1. Look for <a> tags with PDF-related text/class/href
-        2. Look for <meta> citation_pdf_url
-        3. Construct publisher-specific PDF URLs from the page URL
-        """
-        from bs4 import BeautifulSoup
-
+        """Prefer article metadata, then PDF controls, then known publisher paths."""
         soup = BeautifulSoup(html, "lxml")
         parsed = urlparse(base_url)
         base = f"{parsed.scheme}://{parsed.netloc}"
@@ -469,10 +445,18 @@ class PaperFetcher:
             return urljoin(base_url, pdf_url)
 
         # Strategy 2: Common <a> tag patterns
+        for section in soup.select(
+            "#references, #bibliography, .ref-list, .references, [role='doc-bibliography'], "
+            "#supplementary-material, .supplementary-material, .supplementary, .related-articles"
+        ):
+            section.extract()
         for a in soup.find_all("a", href=True):
             href = a["href"]
             text = a.get_text(strip=True).lower()
-            classes = " ".join(a.get("class", []))
+            classes = " ".join(a.get("class", [])).lower()
+            label = " ".join((text, classes, href, a.get("aria-label", ""), a.get("title", "")))
+            if re.search(r"supplement|supporting[\s_-]*(?:info|material|data)|appendix|/suppl/|/suppl_file/", label, re.I):
+                continue
 
             if ("pdf" in text or "pdf" in classes or href.endswith(".pdf")
                     or any(p in href for p in ("/doi/pdf/", "/doi/pdfdirect/", "/doi/epdf/"))):
@@ -545,7 +529,6 @@ class PaperFetcher:
         if m:
             return m.group(0).replace("&amp;", "&")
 
-        from bs4 import BeautifulSoup
         soup = BeautifulSoup(html, "lxml")
 
         # Meta refresh: <meta http-equiv="refresh" content="0; url='...'">

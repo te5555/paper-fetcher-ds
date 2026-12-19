@@ -3,7 +3,7 @@
 import json
 import logging
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -23,8 +23,13 @@ class Config:
     chrome_profile_dir: str = ""
     request_delay_min: float = 2.0
     request_delay_max: float = 5.0
+    open_access_only: bool = False
 
     def __post_init__(self):
+        # A host may limit a saved profile to public sources for this process.
+        mode = os.environ.get("PAPER_FETCHER_OPEN_ACCESS_ONLY")
+        if mode is not None:
+            self.open_access_only = mode.strip().lower() not in ("0", "false", "no")
         base = DEFAULT_BASE_DIR
         if not self.output_dir:
             self.output_dir = str(base / "papers")
@@ -34,6 +39,11 @@ class Config:
             self.cookie_path = str(base / "cookies.json")
         if not self.chrome_profile_dir:
             self.chrome_profile_dir = str(base / "chrome-profile")
+
+    @property
+    def try_public_article(self) -> bool:
+        """Keep anonymous DOI and publisher access when Codex enables HKU."""
+        return self.open_access_only or os.environ.get("PAPER_FETCHER_CODEX") == "1"
 
     def ensure_dirs(self):
         """Create all necessary directories."""

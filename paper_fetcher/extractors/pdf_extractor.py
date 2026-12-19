@@ -29,24 +29,7 @@ def extract_text(pdf_path: str | Path) -> str:
         logger.error("PDF file not found: %s", pdf_path)
         return ""
 
-    try:
-        doc = pymupdf.open(str(pdf_path))
-    except Exception as e:
-        logger.error("Failed to open PDF %s: %s", pdf_path, e)
-        return ""
-
-    text_parts = []
-    for page in doc:
-        text = page.get_text("text")
-        if text:
-            text_parts.append(text)
-
-    doc.close()
-    full_text = "\n\n".join(text_parts)
-
-    # Clean up common PDF artifacts
-    full_text = _clean_text(full_text)
-    return full_text
+    return _read_pdf(filename=str(pdf_path))
 
 
 def extract_figures(pdf_path: str | Path) -> list[str]:
@@ -101,19 +84,20 @@ def extract_from_bytes(pdf_bytes: bytes) -> str:
     Returns:
         Extracted text content.
     """
+    return _read_pdf(stream=pdf_bytes)
+
+
+def _read_pdf(*, filename: str | None = None, stream: bytes | None = None) -> str:
+    """A failed page must not turn a partial download into apparent full text."""
     try:
-        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-    except Exception as e:
-        logger.error("Failed to open PDF from bytes: %s", e)
+        with pymupdf.open(filename=filename, stream=stream, filetype="pdf") as doc:
+            if doc.needs_pass:
+                logger.warning("PDF requires a password.")
+                return ""
+            text_parts = [text for page in doc if (text := page.get_text("text"))]
+    except Exception as exc:
+        logger.warning("Could not read PDF: %s", exc)
         return ""
-
-    text_parts = []
-    for page in doc:
-        text = page.get_text("text")
-        if text:
-            text_parts.append(text)
-
-    doc.close()
     return _clean_text("\n\n".join(text_parts))
 
 

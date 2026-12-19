@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import pymupdf
 
 from paper_fetcher import Config, Paper, PaperFetcher
+from paper_fetcher.sources.public import Document
 from paper_fetcher.sources.unpaywall import OAResult
 
 
@@ -30,11 +31,11 @@ class FetcherTests(unittest.TestCase):
     def test_short_extraction_is_a_preview_even_when_login_fails(self):
         url = "https://journal.example/preview"
         fragment = "First few sentences of the published article."
-        page = Mock(text=f'<article><div id="body">{fragment}</div></article>', url=url)
+        page = Document(url, html=f'<article><div id="body">{fragment}</div></article>')
         with (
             patch("paper_fetcher.fetcher.unpaywall.check_oa",
                   return_value=OAResult(is_oa=True, html_url=url)),
-            patch("paper_fetcher.fetcher.requests.get", return_value=page),
+            patch("paper_fetcher.fetcher.public.download", return_value=page),
         ):
             paper = self.fetcher.fetch("https://journal.example/10.1234/short")
         self.assertFalse(paper.full_text)
@@ -91,10 +92,10 @@ class FetcherTests(unittest.TestCase):
         body = ("The article reports the following results. " * 40).strip()
         teaser = '<div class="article-preview">Early preview</div>'
         oa = OAResult(is_oa=True, html_url=url)
-        page = Mock(text=f"<article>{teaser}<div>{body}</div></article>", url=url)
+        page = Document(url, html=f"<article>{teaser}<div>{body}</div></article>")
         with (
             patch("paper_fetcher.fetcher.unpaywall.check_oa", return_value=oa),
-            patch("paper_fetcher.fetcher.requests.get", return_value=page),
+            patch("paper_fetcher.fetcher.public.download", return_value=page),
         ):
             paper = self.fetcher.fetch(url)
         self.assertEqual(paper.full_text, body)

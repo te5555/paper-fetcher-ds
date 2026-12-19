@@ -13,7 +13,8 @@ async def test():
         args=["-I", "-m", "paper_fetcher.mcp_server"],
         env={
             k: os.environ[k]
-            for k in ("PAPER_FETCHER_HOME", "PAPER_FETCHER_DSH")
+            for k in ("PAPER_FETCHER_HOME", "PAPER_FETCHER_DSH",
+                      "PAPER_FETCHER_CODEX", "PAPER_FETCHER_OPEN_ACCESS_ONLY")
             if k in os.environ
         },
     )

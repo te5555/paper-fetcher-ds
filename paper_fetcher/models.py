@@ -21,6 +21,7 @@ class Paper:
     pdf_path: str = ""
     url: str = ""
     preview: str = ""
+    access_issue: str = ""
 
     def to_json(self, indent: int = 2) -> str:
         """Serialize to JSON string."""

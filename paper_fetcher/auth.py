@@ -1,13 +1,15 @@
 """EZproxy authentication management using Selenium."""
 
 import json
-from urllib.parse import urlsplit
 import logging
+import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 from selenium import webdriver
+from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
@@ -89,45 +91,74 @@ class EZProxyAuth:
         self.session_expired = not ok
         return ok
 
-    def _try_load_cookies(self) -> bool:
-        """Try to load cookies from file and validate them."""
+    def _proxy_cookies(self, cookies: list) -> list[dict]:
+        """Apply the same scope and expiry checks to browser and saved cookies."""
+        if not isinstance(cookies, list):
+            return []
+        valid = []
+        for cookie in cookies:
+            if not isinstance(cookie, dict):
+                continue
+            if not all(isinstance(cookie.get(k), str) for k in ("name", "value", "domain")):
+                continue
+            domain = cookie["domain"].lower().lstrip(".")
+            if domain != self.proxy_domain and not domain.endswith("." + self.proxy_domain):
+                continue
+            expiry = cookie.get("expiry")
+            if expiry is not None and (not isinstance(expiry, (int, float)) or expiry <= time.time()):
+                continue
+            if cookie["name"] and isinstance(cookie.get("path", "/"), str):
+                valid.append(cookie)
+        return valid
+
+    def _read_cookies(self) -> list[dict]:
         cookie_path = Path(self.config.cookie_path)
-        if not cookie_path.exists():
-            return False
-
         try:
-            cookies = json.loads(cookie_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as e:
+            return self._proxy_cookies(json.loads(cookie_path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return []
+        except (ValueError, OSError) as e:
             logger.warning("Failed to read cookies: %s", e)
-            return False
+            return []
 
-        # Load cookies into session
+    def _set_session_cookies(self, cookies: list[dict]) -> None:
+        self.session.cookies.clear()
         for cookie in cookies:
             self.session.cookies.set(
                 cookie["name"],
                 cookie["value"],
-                domain=cookie.get("domain") or self.proxy_domain,
+                domain=cookie["domain"],
+                expires=cookie.get("expiry"),
                 secure=True,
                 path=cookie.get("path", "/"),
             )
 
-        # Validate by making a test request
+    def _try_load_cookies(self) -> bool:
+        """Try to load cookies from file and validate them."""
+        cookies = self._read_cookies()
+        if not cookies:
+            return False
+        self._set_session_cookies(cookies)
         return self._validate_session()
+
+    def _is_test_page(self, url: str) -> bool:
+        """An identity provider on another proxy subdomain is not the test site."""
+        page = urlsplit(url)
+        target = urlsplit(TEST_URL).hostname or ""
+        host = page.hostname or ""
+        suffix = "." + self.proxy_domain
+        if page.scheme != "https" or not host.endswith(suffix):
+            return False
+        aliases = {target, target.removeprefix("www.")}
+        aliases.update(name.replace(".", "-") for name in tuple(aliases))
+        return "login" not in page.path.lower() and host.removesuffix(suffix) in aliases
 
     def _validate_session(self) -> bool:
         """Check if the current session can access proxied content."""
         proxy_url = self.config.proxy_base + TEST_URL
         try:
             resp = self.session.get(proxy_url, timeout=15, allow_redirects=True)
-            # If we end up on the login page, session is invalid
-            if "login" in resp.url.lower() and self.proxy_domain in resp.url:
-                logger.info("Session expired - cookies are no longer valid.")
-                return False
-            # Check if we got proxied content (domain rewritten)
-            page = urlsplit(resp.url)
-            if (page.scheme == "https" and (page.hostname or "").endswith("." + self.proxy_domain)
-                    and resp.ok):
-                return True
+            return resp.ok and self._is_test_page(resp.url)
         except requests.RequestException as e:
             logger.warning("Session validation failed: %s", e)
         return False
@@ -150,70 +181,47 @@ class EZProxyAuth:
             )
             return False
 
-        # Navigate to EZproxy login
-        login_url = self.config.proxy_base + TEST_URL
-        self._driver.get(login_url)
-
-        print("\n" + "=" * 60)
-        print("  Please log in to HKU EZproxy in the browser window.")
-        print("  The tool will detect when login is complete.")
-        print("=" * 60 + "\n")
-
-        # Poll until login succeeds
-        max_wait = 600  # 10 minutes
-        poll_interval = 3
-        elapsed = 0
-
-        while elapsed < max_wait:
-            time.sleep(poll_interval)
-            elapsed += poll_interval
-
-            try:
-                current_url = self._driver.current_url
-
-                page = urlsplit(current_url)
-                if (page.scheme == "https" and (page.hostname or "").endswith("." + self.proxy_domain)
-                        and "login" not in page.path.lower() and self._driver.get_cookies()):
-                    self._save_browser_cookies()
-                    print("HKU proxy page reached. Session saved locally.")
-                    self._close_browser()
+        try:
+            self._driver.get(self.config.proxy_base + TEST_URL)
+            print("Please log in to HKU EZproxy in the browser window.")
+            for _ in range(0, 600, 3):
+                time.sleep(3)
+                if self._is_test_page(self._driver.current_url):
+                    if not self._save_browser_cookies():
+                        logger.warning("The browser session could not be reused by the fetcher.")
+                        return False
+                    print("HKU proxy session validated and saved locally.")
                     return True
+            print("Login timed out after 10 minutes.")
+            return False
+        except WebDriverException:
+            logger.warning("Browser connection lost.")
+            return False
+        except OSError:
+            logger.error("Could not save the EZproxy session locally.")
+            return False
+        finally:
+            self._close_browser()
 
-            except Exception:
-                # Browser might have been closed by user
-                logger.warning("Browser connection lost.")
-                self._driver = None
-                return False
-
-        print("\n  Login timed out after 10 minutes.\n")
-        self._close_browser()
-        return False
-
-    def _save_browser_cookies(self):
-        """Save cookies from Selenium browser to file and load into requests session."""
+    def _save_browser_cookies(self) -> bool:
+        """Only persist a browser session that the HTTP client can reuse."""
         if not self._driver:
-            return
-
-        cookies = [c for c in self._driver.get_cookies()
-                   if c.get("domain", "").lstrip(".") == self.proxy_domain or
-                   c.get("domain", "").endswith("." + self.proxy_domain)]
+            return False
+        cookies = self._proxy_cookies(self._driver.get_cookies())
         if not cookies:
-            raise RuntimeError("Proxy cookies not available.")
+            return False
+        self._set_session_cookies(cookies)
+        if not self._validate_session():
+            return False
         cookie_path = Path(self.config.cookie_path)
-        cookie_path.write_text(
-            json.dumps(cookies, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
+        # Create a private file, then replace the previous session atomically.
+        with tempfile.TemporaryDirectory(dir=cookie_path.parent) as tmp:
+            staged = Path(tmp) / "cookies.json"
+            staged.touch(mode=0o600)
+            staged.write_text(json.dumps(cookies, indent=2, ensure_ascii=False), encoding="utf-8")
+            staged.replace(cookie_path)
         logger.info("Saved %d cookies to %s", len(cookies), cookie_path)
-
-        # Also load into requests session
-        for cookie in cookies:
-            self.session.cookies.set(
-                cookie["name"],
-                cookie["value"],
-                domain=cookie.get("domain") or self.proxy_domain,
-                secure=True,
-                path=cookie.get("path", "/"),
-            )
+        return True
 
     def _close_browser(self):
         """Close the Selenium browser."""
@@ -239,7 +247,14 @@ class EZProxyAuth:
         proxied = self.get_proxied_url(url)
         kwargs.setdefault("timeout", 30)
         kwargs.setdefault("allow_redirects", True)
-        return self.session.get(proxied, **kwargs)
+        response = self.session.get(proxied, **kwargs)
+        # Sessions can expire between validation and the actual article request.
+        final = urlsplit(response.url)
+        gateway = urlsplit(self.config.proxy_base)
+        if final.hostname == self.proxy_domain and final.path.rstrip("/") == gateway.path.rstrip("/"):
+            self.session_expired = True
+            raise requests.HTTPError("EZproxy redirected to login.", response=response)
+        return response
 
     # ── JS-rendered fetch (for anti-bot-gated publishers like ScienceDirect) ──
 
@@ -276,12 +291,8 @@ class EZProxyAuth:
         host, so Selenium's add_cookie (which requires being on the cookie's
         domain) would attach cookies to the wrong domain and fail to auth.
         """
-        cookie_path = Path(self.config.cookie_path)
-        if not cookie_path.exists():
-            return
-        try:
-            cookies = json.loads(cookie_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        cookies = self._read_cookies()
+        if not cookies:
             return
 
         try:
@@ -294,9 +305,9 @@ class EZProxyAuth:
             params = {
                 "name": c["name"],
                 "value": c["value"],
-                "domain": c.get("domain", "." + self.proxy_domain),
+                "domain": c["domain"],
                 "path": c.get("path", "/"),
-                "secure": bool(c.get("secure", False)),
+                "secure": True,
             }
             try:
                 driver.execute_cdp_cmd("Network.setCookie", params)
