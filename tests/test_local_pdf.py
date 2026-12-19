@@ -118,6 +118,42 @@ class LocalPDFTests(unittest.TestCase):
         self.assertIn("48 MPa", paper.full_text)
         self.assertFalse(self.directory.exists())
 
+    def test_standalone_article_doi_immediately_before_references_on_later_page(self):
+        self.pdf("Introduction\n" + BODY,
+                 "Conclusions\nStudy completed.\ndoi:10.1234/mix\nReferences\n"
+                 "1. Prior work\ndoi:10.1234/cited", "2. Further work\ndoi:10.1234/another")
+        paper = import_pdf(self.path, DOI, self.directory)
+        self.assertEqual(paper.doi, DOI.lower())
+        self.assertFalse(self.directory.exists())
+        with self.assertRaisesRegex(ValueError, "conflicts"):
+            import_pdf(self.path, "10.1234/cited", self.directory, confirm_doi=True)
+
+    def test_late_article_doi_cannot_override_conflicting_front_matter(self):
+        self.pdf("DOI: 10.1234/different\nIntroduction\n" + BODY,
+                 "Conclusions\nDOI: 10.1234/mix\nReferences\n1. Other work")
+        with self.assertRaisesRegex(ValueError, "conflicts"):
+            import_pdf(self.path, "10.1234/different", self.directory, confirm_doi=True)
+
+    def test_late_citations_do_not_identify_the_paper(self):
+        for ending in (
+            "See also doi:10.1234/mix\nReferences",
+            "https://doi.org/10.1234/mix\nReferences",
+            "doi:10.1234/mix\nFurther discussion\nReferences",
+            "doi:10.1234/mix",
+            "References\n1. Earlier work\ndoi:10.1234/mix",
+            "References\n1. Earlier work\ndoi:10.1234/mix\nReferences",
+        ):
+            with self.subTest(ending=ending):
+                self.pdf("Introduction\n" + BODY, "Conclusion\n" + ending)
+                with self.assertRaisesRegex(ValueError, "confirm-doi"):
+                    import_pdf(self.path, DOI, self.directory, allow_mcp=True)
+                self.assertFalse(self.directory.exists())
+
+    def test_doi_on_previous_page_is_not_a_reference_heading_label(self):
+        self.pdf("Introduction\n" + BODY, "Discussion\ndoi:10.1234/mix", "References\n1. Study")
+        with self.assertRaisesRegex(ValueError, "confirm-doi"):
+            import_pdf(self.path, DOI, self.directory)
+
     def test_preview_abstract_references_and_short_text_are_not_full_text(self):
         for content in ("", "Short summary", "Abstract\n" + BODY,
                         "Article preview\n" + BODY, "References\n" + BODY):

@@ -17,6 +17,7 @@ _MAX_BYTES = 64 * 1024 * 1024
 _PAGE = re.compile(r"(?m)^\[PDF page ([0-9]+)\]$")
 _LABEL = r"(?:\bdoi(?:[ \t]*[:：]\s*|[ \t]+)|https?://(?:dx\.)?doi\.org/)"
 _ARTICLE_DOI = re.compile(_LABEL + r"(10\.\d{4,9}/\S+)", re.I)
+_END_DOI = re.compile(r"doi[ \t]*[:：][ \t]*(10\.\d{4,9}/\S+)", re.I)
 _ABSTRACT = r"(?im)^\s*(?:abstract\b|摘要)"
 _REFERENCES = r"(?im)^\s*(?:\d+\.?\s+)?(?:references|bibliography|参考文献)\s*[:：]?\s*$"
 _SECTION = (
@@ -49,7 +50,19 @@ def _read_pages(path: Path) -> list[str]:
 
 def _verify(pages: list[str], doi: str, confirm_doi: bool):
     # Exclude page markers, long abstracts and references from the body threshold.
-    text = re.split(_REFERENCES, "\n".join(pages), maxsplit=1)[0]
+    body_pages = []
+    values = []
+    for page in pages:
+        before, *references = re.split(_REFERENCES, page, maxsplit=1)
+        body_pages.append(before)
+        if references:
+            # Some journals print the article DOI just above References.
+            # Require a standalone label on that page, never a cited URL.
+            line = before.rstrip().rpartition("\n")[2].strip()
+            if match := _END_DOI.fullmatch(line):
+                values.append(match.group(1))
+            break
+    text = "\n".join(body_pages)
     if re.search(r"(?im)^\s*(?:article preview|preview only|this is a preview of subscription content)\b", text):
         raise ValueError("Only a preview is available in the PDF.")
     abstract = re.search(_ABSTRACT, text)
@@ -60,9 +73,9 @@ def _verify(pages: list[str], doi: str, confirm_doi: bool):
         raise ValueError("Insufficient article text in the PDF.")
 
     # A DOI in a bibliography or an in-text citation is not an article identifier.
-    first = re.split(_REFERENCES, pages[0], maxsplit=1)[0]
+    first = body_pages[0]
     header = re.split(_ABSTRACT, re.split(_SECTION, first, maxsplit=1)[0], maxsplit=1)[0]
-    values = _ARTICLE_DOI.findall(header)
+    values.extend(_ARTICLE_DOI.findall(header))
     # A journal issue or volume can precede the DOI in the first-page footer.
     for line in first.strip().splitlines()[-2:]:
         footer = re.sub(r"^.+\b(?:19|20)\d{2}\b[^;]*;\s*", "", line.strip())
